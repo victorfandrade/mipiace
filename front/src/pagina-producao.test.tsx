@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { OrderCard } from '@/pagina-producao';
+import { OrderCard, PagoDepoisDeCancelado } from '@/pagina-producao';
 import { toOrder } from '@/formato';
 import type { Order } from '@/tipos';
 
@@ -87,5 +87,22 @@ describe('OrderCard', () => {
     renderCard({ payment: { amount: 50, status: 'pendente', method: 'dinheiro' } });
     expect(screen.getByText(/dinheiro na entrega/i)).toBeInTheDocument();
     expect(screen.queryByText('Pix aguardando')).not.toBeInTheDocument();
+  });
+});
+
+describe('PagoDepoisDeCancelado', () => {
+  it('alerta o pedido cancelado que mesmo assim foi pago', () => {
+    // O dinheiro entrou num pedido que ninguém vai produzir: sem o aviso, ele
+    // ficava escondido na coluna de cancelados.
+    const pago = toOrder({ ...apiOrder, id: 'o2', code: 'MP-0009', status: 'cancelado', payment_status: 'pago' });
+    const soCancelado = toOrder({ ...apiOrder, status: 'cancelado', payment_status: 'cancelado' });
+    render(<PagoDepoisDeCancelado orders={[pago, soCancelado]} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('MP-0009');
+    expect(screen.getByRole('alert')).not.toHaveTextContent('MP-0007');
+  });
+
+  it('não aparece quando nenhum cancelado foi pago', () => {
+    render(<PagoDepoisDeCancelado orders={[toOrder({ ...apiOrder, status: 'cancelado' })]} />);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

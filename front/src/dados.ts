@@ -339,7 +339,9 @@ export function useOrders() {
 
   const query = useQuery({
     queryKey: ORDERS_QUERY_KEY,
-    queryFn: () => fetchOrders({ limit: 100 }),
+    // 500 é o teto do backend. Com 100, num dia cheio os pedidos ainda em
+    // preparo ficavam atrás de 100 finalizados mais novos e sumiam do quadro.
+    queryFn: () => fetchOrders({ limit: 500 }),
     select: (data) => (data ?? []).map(toOrder),
     refetchInterval: 15000,
   });
@@ -353,7 +355,11 @@ export function useOrders() {
 
   useEffect(() => {
     const orders = query.data ?? [];
-    const acionaveis = orders.filter((order) => order.status !== 'novo');
+    // `cancelado` também fica de fora: um Pix abandonado vai de `novo` direto
+    // para `cancelado`, e a cozinha recebia a ficha de um pedido que nunca foi pago.
+    const acionaveis = orders.filter(
+      (order) => order.status !== 'novo' && order.status !== 'cancelado',
+    );
 
     if (idsConhecidos.current === null) {
       idsConhecidos.current = new Set(acionaveis.map((order) => order.id));

@@ -8,7 +8,7 @@ import type { Order, OrderCreateInput, OrderStatus, Product } from '@/tipos';
 import { ORDER_STATUS_INFO, nextOrderStatus } from '@/formato';
 import { cn } from '@/formato';
 import { useMemo, useState } from 'react';
-import { Check, ChefHat, Clock, Copy, MapPin, Store, Truck, XCircle, Eye, EyeOff, Printer, ClipboardPlus, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, ChefHat, Clock, Copy, MapPin, Store, Truck, XCircle, Eye, EyeOff, Printer, ClipboardPlus, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/ui';
 import { PaymentBadge } from '@/ui';
 import { Dialog, DialogContent, DialogHeader, DialogFooter, DialogTitle, DialogDescription } from '@/ui';
@@ -708,6 +708,35 @@ function CreateManualOrderDialog({ open, onOpenChange, onCreate }: PropsCreatema
 // no momento em que o pagamento cai (ver services/orders.py::apply_payment_result).
 const KANBAN_STATUSES: OrderStatus[] = ['preparando', 'entrega', 'finalizado'];
 
+/**
+ * Pedido cancelado que mesmo assim foi pago (o Pix ainda valia quando o
+ * cliente pagou). O backend não reabre sozinho nem avisa o cliente: quem
+ * decide entre produzir e estornar é a loja, e por isso o aviso fica no topo
+ * do quadro, fora da coluna de cancelados que nasce escondida.
+ */
+export const PagoDepoisDeCancelado = ({ orders }: { orders: Order[] }) => {
+  const pendentes = orders.filter(
+    (order) => order.status === 'cancelado' && order.payment_status === 'pago',
+  );
+  if (pendentes.length === 0) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive"
+    >
+      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+      <ul className="space-y-1">
+        {pendentes.map((order) => (
+          <li key={order.id}>
+            Pedido <strong>{order.code}</strong> foi pago depois de cancelado
+            ({formatCurrency(order.total)}) — produza ou estorne o Pix.
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
 const Producao = () => {
   const { orders, isLoading, isError, error, refetch, changeStatus, createManualOrder } =
     useOrders();
@@ -778,6 +807,8 @@ const Producao = () => {
         onOpenChange={setManualOrderOpen}
         onCreate={createManualOrder}
       />
+
+      <PagoDepoisDeCancelado orders={orders} />
 
       {isError ? (
         <QueryError
