@@ -321,3 +321,129 @@ async def test_falha_ao_notificar_nao_derruba_o_pagamento(monkeypatch) -> None:
     await webhooks.avisar_agente_do_pagamento(session, uuid4())
 
     assert session.rollbacks == 1, "transação suja precisa ser desfeita"
+
+
+# ---------------------------------------------------------------------------
+# Efeitos de finalizar e cancelar sobre o pagamento
+# ---------------------------------------------------------------------------
+
+
+class _Pedido:
+    def __init__(self, status: OrderStatus, payment_status) -> None:
+        self.id = uuid4()
+        self.code = "#TEST"
+        self.status = status
+        self.payment_status = payment_status
+        self.paid_at = None
+        self.cancelled_at = None
+
+
+class _Pagamento:
+    def __init__(self, method: str, provider_payment_id: str | None = None) -> None:
+        self.method = method
+        self.provider = "mercadopago"
+        self.provider_payment_id = provider_payment_id
+        self.status = orders_service.PaymentStatus.PENDENTE
+
+
+class _SessaoQueSoFlusha:
+    async def flush(self) -> None:
+        pass
+
+
+def _liga(monkeypatch, pedido, pagamento) -> None:
+    async def _get_order(session, order_id):
+        return pedido
+
+    async def _get_pending_payment(session, order_id):
+        return pagamento
+
+    monkeypatch.setattr(orders_service, "get_order", _get_order)
+    monkeypatch.setattr(orders_service, "get_pending_payment", _get_pending_payment)
+
+
+@pytest.mark.asyncio
+async def test_finalizar_pedido_cobrado_na_entrega_marca_como_pago(monkeypatch) -> None:
+    """Cartão/dinheiro só é pago quando o motoboy entrega — e só aí entra no dashboard."""
+    P = orders_service.PaymentStatus
+    pedido = _Pedido(S.ENTREGA, P.PENDENTE)
+    pagamento = _Pagamento("dinheiro")
+    _liga(monkeypatch, pedido, pagamento)
+
+    await orders_service.update_order_status(_SessaoQueSoFlusha(), pedido.id, S.FINALIZADO)
+
+    assert pedido.payment_status is P.PAGO
+    assert pedido.paid_at is not None
+    assert pagamento.status is P.PAGO
+
+
+@pytest.mark.asyncio
+async def test_finalizar_lancamento_manual_sem_linha_de_pagamento_marca_como_pago(monkeypatch) -> None:
+    P = orders_service.PaymentStatus
+    pedido = _Pedido(S.PREPARANDO, P.PENDENTE)
+    _liga(monkeypatch, pedido, None)
+
+    await orders_service.update_order_status(_SessaoQueSoFlusha(), pedido.id, S.FINALIZADO)
+
+    assert pedido.payment_status is P.PAGO
+
+
+@pytest.mark.asyncio
+async def test_finalizar_nao_quita_pix_pendente(monkeypatch) -> None:
+    """Pix só o provedor confirma — finalizar no Kanban não inventa pagamento."""
+    P = orders_service.PaymentStatus
+    pedido = _Pedido(S.PREPARANDO, P.PENDENTE)
+    pagamento = _Pagamento("pix", "pix-1")
+    _liga(monkeypatch, pedido, pagamento)
+
+    await orders_service.update_order_status(_SessaoQueSoFlusha(), pedido.id, S.FINALIZADO)
+
+    assert pedido.payment_status is P.PENDENTE
+    assert pagamento.status is P.PENDENTE
+
+
+@pytest.mark.asyncio
+async def test_cancelar_invalida_o_pix_no_provedor(monkeypatch) -> None:
+    """Sem isto o QR de um pedido cancelado continuava pagável."""
+    P = orders_service.PaymentStatus
+    pedido = _Pedido(S.NOVO, P.PENDENTE)
+    pagamento = _Pagamento("pix", "pix-1")
+    _liga(monkeypatch, pedido, pagamento)
+
+    cancelados: list[str] = []
+
+    class _Provedor:
+        name = "mercadopago"
+
+        async def cancel_payment(self, provider_payment_id: str) -> None:
+            cancelados.append(provider_payment_id)
+
+    monkeypatch.setattr(orders_service, "get_payment_provider", lambda: _Provedor())
+
+    await orders_service.update_order_status(_SessaoQueSoFlusha(), pedido.id, S.CANCELADO)
+
+    assert cancelados == ["pix-1"]
+    assert pagamento.status is P.CANCELADO
+    assert pedido.payment_status is P.CANCELADO
+    assert pedido.status is S.CANCELADO
+
+
+@pytest.mark.asyncio
+async def test_cancelar_com_provedor_fora_do_ar_cancela_o_pedido_mesmo_assim(monkeypatch) -> None:
+    P = orders_service.PaymentStatus
+    pedido = _Pedido(S.NOVO, P.PENDENTE)
+    pagamento = _Pagamento("pix", "pix-1")
+    _liga(monkeypatch, pedido, pagamento)
+
+    class _Provedor:
+        name = "mercadopago"
+
+        async def cancel_payment(self, provider_payment_id: str) -> None:
+            raise orders_service.PaymentProviderError("fora do ar")
+
+    monkeypatch.setattr(orders_service, "get_payment_provider", lambda: _Provedor())
+
+    await orders_service.update_order_status(_SessaoQueSoFlusha(), pedido.id, S.CANCELADO)
+
+    assert pedido.status is S.CANCELADO
+    assert pagamento.status is P.PENDENTE, "o Pix ainda vale; o alerta do painel cobre o resto"

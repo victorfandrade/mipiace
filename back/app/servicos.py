@@ -866,6 +866,10 @@ class PaymentProvider(Protocol):
         """Consulta a cobrança na fonte — nunca confie no payload do webhook."""
         ...
 
+    async def cancel_payment(self, provider_payment_id: str) -> None:
+        """Invalida no provedor uma cobrança ainda pendente (o QR deixa de valer)."""
+        ...
+
 # ---------------------------------------------------------------------------
 # Provedor real: Pix via API do Mercado Pago
 #
@@ -1011,6 +1015,23 @@ class MercadoPagoProvider:
             raw=data,
         )
 
+    async def cancel_payment(self, provider_payment_id: str) -> None:
+        """Cancela um Pix pendente: sem isto o QR de um pedido cancelado
+        continuava pagável até expirar sozinho."""
+        async with httpx.AsyncClient(base_url=API_BASE, timeout=self._timeout) as client:
+            try:
+                response = await client.put(
+                    f"/v1/payments/{provider_payment_id}",
+                    json={"status": "cancelled"},
+                    headers=self._headers(),
+                )
+            except httpx.HTTPError as exc:
+                raise PaymentProviderError(f"Falha de rede no Mercado Pago: {exc}") from exc
+
+        if response.status_code >= 400:
+            raise PaymentProviderError(
+                f"Mercado Pago devolveu {response.status_code} ao cancelar o pagamento."
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -1026,6 +1047,8 @@ class MercadoPagoProvider:
 
 #: Cobranças aprovadas nesta execução (o "banco do provedor" de mentira).
 _APPROVED: set[str] = set()
+#: Cobranças canceladas nesta execução.
+_CANCELLED: set[str] = set()
 
 
 def _payer_email(order_id: UUID) -> str:
@@ -1100,18 +1123,19 @@ class FakePaymentProvider:
             amount=Decimal(amount),
             qr_code=qr_code,
             qr_code_base64=None,
-            ticket_url=f"{settings.public_base_url}/api/dev/payments/{order_id}/approve",
+            ticket_url=f"{settings.public_base_url}/api/simulator/payments/{order_id}/approve",
             expires_at=expires_at,
             raw={"fake": True, "order_code": order_code, "payer": payer_name},
         )
 
     async def get_payment(self, provider_payment_id: str) -> PaymentStatusResult:
         order_id, amount = _parse_payment_id(provider_payment_id)
-        status = (
-            PaymentStatus.PAGO
-            if provider_payment_id in _APPROVED
-            else PaymentStatus.PENDENTE
-        )
+        if provider_payment_id in _APPROVED:
+            status = PaymentStatus.PAGO
+        elif provider_payment_id in _CANCELLED:
+            status = PaymentStatus.CANCELADO
+        else:
+            status = PaymentStatus.PENDENTE
         return PaymentStatusResult(
             provider_payment_id=provider_payment_id,
             status=status,
@@ -1124,6 +1148,10 @@ class FakePaymentProvider:
         """Marca a cobrança como paga — chamado pela rota de desenvolvimento."""
         _APPROVED.add(provider_payment_id)
         logger.info("Pix falso aprovado: %s", provider_payment_id)
+
+    async def cancel_payment(self, provider_payment_id: str) -> None:
+        _CANCELLED.add(provider_payment_id)
+        logger.info("Pix falso cancelado: %s", provider_payment_id)
 
 
 def _parse_payment_id(provider_payment_id: str) -> tuple[UUID | None, Decimal | None]:
@@ -1470,9 +1498,53 @@ async def update_order_status(
     order.status = new_status
     if new_status is OrderStatus.CANCELADO:
         order.cancelled_at = datetime.now(timezone.utc)
+        await _cancel_pending_pix(session, order)
+    elif new_status is OrderStatus.FINALIZADO:
+        await _settle_payment_on_delivery(session, order)
     await session.flush()
     logger.info("Pedido %s -> %s", order.code, new_status)
     return order
+
+
+async def _cancel_pending_pix(session: AsyncSession, order: Order) -> None:
+    """Pedido cancelado não pode continuar com um Pix pagável.
+
+    Cancelar só no banco deixava o QR valendo no provedor até expirar: o
+    cliente pagava e o dinheiro caía num pedido que ninguém ia produzir.
+    Melhor esforço — se o provedor falhar, o pedido é cancelado mesmo assim, e
+    um pagamento que ainda chegue é sinalizado por `apply_payment_result`.
+    """
+    payment = await get_pending_payment(session, order.id)
+    if payment is None or payment.method != PaymentMethod.PIX.value:
+        return
+    provider = get_payment_provider()
+    if payment.provider_payment_id and payment.provider == provider.name:
+        try:
+            await provider.cancel_payment(payment.provider_payment_id)
+        except Exception:
+            logger.exception("não deu para cancelar o Pix do pedido %s no provedor", order.code)
+            return
+    payment.status = PaymentStatus.CANCELADO
+    order.payment_status = PaymentStatus.CANCELADO
+
+
+async def _settle_payment_on_delivery(session: AsyncSession, order: Order) -> None:
+    """Finalizar um pedido cobrado na entrega (cartão/dinheiro) é a confirmação
+    de que o motoboy ou o balcão recebeu.
+
+    Sem isto o pedido ficava `pendente` para sempre — nada no sistema o movia
+    para `pago` — e sumia do dashboard, que só conta venda paga. Pix pendente
+    não entra aqui: esse só o provedor confirma.
+    """
+    if order.payment_status is not PaymentStatus.PENDENTE:
+        return
+    payment = await get_pending_payment(session, order.id)
+    if payment is not None and payment.method == PaymentMethod.PIX.value:
+        return
+    order.payment_status = PaymentStatus.PAGO
+    order.paid_at = datetime.now(timezone.utc)
+    if payment is not None:
+        payment.status = PaymentStatus.PAGO
 
 
 def _summary_item(item: OrderItem) -> OrderSummaryItem:
@@ -1717,12 +1789,24 @@ async def apply_payment_result(
         )
         return None, False
 
+    already_paid = order.payment_status is PaymentStatus.PAGO
+    approved_now = result.status is PaymentStatus.PAGO and not already_paid
+
+    if approved_now and result.amount is not None and (
+        arredondar_dinheiro(result.amount) < arredondar_dinheiro(order.total)
+    ):
+        # O valor da cobrança é nosso; pago a menos é sinal de cobrança errada,
+        # não de pedido quitado. Fica pendente e aparece no log para a loja.
+        logger.error(
+            "Pagamento %s de %s menor que o total %s do pedido %s; não aprovado",
+            result.provider_payment_id, result.amount, order.total, order.code,
+        )
+        await session.flush()
+        return order, False
+
     if payment is not None:
         payment.status = result.status
         payment.raw_payload = result.raw or payment.raw_payload
-
-    already_paid = order.payment_status is PaymentStatus.PAGO
-    approved_now = result.status is PaymentStatus.PAGO and not already_paid
 
     if approved_now:
         order.payment_status = PaymentStatus.PAGO
@@ -1730,9 +1814,18 @@ async def apply_payment_result(
         if order.status is OrderStatus.NOVO:
             # Pagou, entra na fila da produção.
             order.status = OrderStatus.PREPARANDO
+        elif order.status is OrderStatus.CANCELADO:
+            # Pagou um pedido já cancelado (o Pix ainda valia, ou o cancelamento
+            # no provedor chegou tarde). Não reabre sozinho e não avisa o
+            # cliente de "pagamento confirmado": o painel mostra o alerta e a
+            # loja decide entre produzir e estornar.
+            logger.error("Pedido %s foi pago depois de cancelado", order.code)
+            approved_now = False
     elif result.status in {PaymentStatus.EXPIRADO, PaymentStatus.CANCELADO}:
         if not already_paid:
             order.payment_status = result.status
+    elif result.status is PaymentStatus.REEMBOLSADO and already_paid:
+        order.payment_status = PaymentStatus.REEMBOLSADO
 
     await session.flush()
     return order, approved_now

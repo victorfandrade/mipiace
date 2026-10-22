@@ -46,6 +46,7 @@ class _FakeOrder:
         self.status = status
         self.payment_status = payment_status
         self.paid_at: datetime | None = None
+        self.total = Decimal("37.00")
 
 
 class _FakePayment:
@@ -196,6 +197,53 @@ async def test_acha_o_pedido_pela_external_reference(monkeypatch) -> None:
     )
 
     assert resultado is order and aprovado_agora is True
+
+
+@pytest.mark.asyncio
+async def test_pix_pago_depois_de_cancelado_nao_reabre_nem_avisa(monkeypatch) -> None:
+    """O dinheiro entrou num pedido morto: fica registrado como pago, o pedido
+    continua cancelado (o painel alerta) e o cliente não ouve "confirmado"."""
+    order = _FakeOrder(status=OrderStatus.CANCELADO, payment_status=PaymentStatus.CANCELADO)
+    _wire(monkeypatch, payment=_FakePayment(order.id), order=order)
+
+    resultado, aprovado_agora = await payments_service.apply_payment_result(
+        _Session(), _result(PaymentStatus.PAGO), provider_name="fake"
+    )
+
+    assert aprovado_agora is False
+    assert resultado.payment_status is PaymentStatus.PAGO
+    assert resultado.status is OrderStatus.CANCELADO
+
+
+@pytest.mark.asyncio
+async def test_pagamento_menor_que_o_total_nao_aprova(monkeypatch) -> None:
+    order = _FakeOrder()
+    order.total = Decimal("50.00")
+    payment = _FakePayment(order.id)
+    _wire(monkeypatch, payment=payment, order=order)
+
+    resultado, aprovado_agora = await payments_service.apply_payment_result(
+        _Session(), _result(PaymentStatus.PAGO), provider_name="fake"
+    )
+
+    assert aprovado_agora is False
+    assert resultado.payment_status is PaymentStatus.PENDENTE
+    assert resultado.status is OrderStatus.NOVO
+    assert payment.status is PaymentStatus.PENDENTE
+
+
+@pytest.mark.asyncio
+async def test_reembolso_tira_o_pedido_de_pago(monkeypatch) -> None:
+    """Estorno/chargeback não pode continuar contando como venda no dashboard."""
+    order = _FakeOrder(status=OrderStatus.FINALIZADO, payment_status=PaymentStatus.PAGO)
+    _wire(monkeypatch, payment=_FakePayment(order.id), order=order)
+
+    resultado, aprovado_agora = await payments_service.apply_payment_result(
+        _Session(), _result(PaymentStatus.REEMBOLSADO), provider_name="fake"
+    )
+
+    assert aprovado_agora is False
+    assert resultado.payment_status is PaymentStatus.REEMBOLSADO
 
 
 @pytest.mark.asyncio
