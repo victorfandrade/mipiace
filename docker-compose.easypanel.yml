@@ -72,6 +72,9 @@ services:
   backend:
     build:
       context: ./back
+    # O shutdown espera os turnos em voo (até 45s, ver app/main.py): o webhook
+    # já respondeu 200 a essas mensagens e o WhatsApp não as reenvia.
+    stop_grace_period: 60s
     depends_on:
       db:
         condition: service_healthy
@@ -86,7 +89,7 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS}
       DELIVERY_FEE: ${DELIVERY_FEE:-5.00}
       OPENAI_API_KEY: ${OPENAI_API_KEY}
-      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o}
       EVOLUTION_API_URL: http://evolution-api:8080
       EVOLUTION_API_KEY: ${EVOLUTION_API_KEY}
       EVOLUTION_INSTANCE: ${EVOLUTION_INSTANCE:-mipiace}
@@ -114,6 +117,8 @@ services:
       STORE_ADDRESS: ${STORE_ADDRESS:-}
       STORE_DELIVERY_AREA: ${STORE_DELIVERY_AREA:-}
       STORE_DELIVERY_ESTIMATE: ${STORE_DELIVERY_ESTIMATE:-}
+      # Fuso das métricas do dashboard ("hoje", vendas por hora).
+      STORE_TIMEZONE: ${STORE_TIMEZONE:-America/Sao_Paulo}
     # O Traefik do Easypanel procura o container pelo nome no padrao antigo do
     # Compose v1 ("projeto_servico_composeService", com underscore), mas o
     # Compose v2 nomeia com hifen e sufixo ("..._...-frontend-1"). O dominio

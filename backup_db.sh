@@ -18,18 +18,34 @@ set -eu
 
 DB_CONTAINER="${DB_CONTAINER:-mi-piace_mi-piace-db-1}"
 DIA=$(date +%Y-%m-%d_%H%M%S)
-DESTINO=/root/backups
+DESTINO="${DESTINO:-/root/backups}"
 ARQUIVO="$DESTINO/mipiace-db-$DIA.sql.gz"
+TEMP="$DESTINO/.mipiace-db-$DIA.sql.tmp"
 
 mkdir -p "$DESTINO"
+trap 'rm -f "$TEMP"' EXIT
 
 # --no-owner/--no-acl: a imagem supabase/postgres cria tabelas com owner
 # "supabase_admin" — restaurar como "postgres" sem essas flags falha com
 # "must be able to SET ROLE supabase_admin". Sem dono/permissão no dump,
 # a restauração vira owner de tudo e funciona em qualquer banco de destino.
-docker exec "$DB_CONTAINER" pg_dump -U postgres -d postgres --no-owner --no-acl | gzip > "$ARQUIVO"
+#
+# O dump vai para um arquivo temporário, e não direto num `| gzip`: num pipe
+# o `set -e` só enxerga o código de saída do gzip, então um pg_dump que
+# falhava (container parado, senha errada) gerava um .gz vazio, o script
+# dizia "Backup ok" e, uma semana depois, a rotação apagava os backups bons.
+if ! docker exec "$DB_CONTAINER" pg_dump -U postgres -d postgres --no-owner --no-acl > "$TEMP"; then
+    echo "ERRO: pg_dump falhou; nenhum backup antigo foi apagado." >&2
+    exit 1
+fi
+if ! grep -q "PostgreSQL database dump complete" "$TEMP"; then
+    echo "ERRO: dump incompleto; nenhum backup antigo foi apagado." >&2
+    exit 1
+fi
+gzip -c "$TEMP" > "$ARQUIVO"
 
-# Mantem só os últimos 7 dias — sem isso o disco da VPS enche sozinho.
+# Mantem só os últimos 7 dias — sem isso o disco da VPS enche sozinho. Só
+# roda depois de um backup novo e completo estar no disco.
 find "$DESTINO" -name 'mipiace-db-*.sql.gz' -mtime +7 -delete
 
 echo "Backup ok: $ARQUIVO ($(du -h "$ARQUIVO" | cut -f1))"
