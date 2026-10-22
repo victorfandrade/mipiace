@@ -199,6 +199,24 @@ def produto_esgotado(name: str) -> str:
     return f"O *{name}* acabou hoje. 😔 Posso te sugerir outro?"
 
 
+def item_acabou_no_meio(name: str) -> str:
+    """O produto já estava no carrinho e a loja marcou que acabou."""
+    return f"O *{name}* acabou agora há pouco. 😔 Tirei do seu pedido."
+
+
+def sabores_acabaram_no_meio(nomes: Sequence[str], produto: str) -> str:
+    """Sabor que estava no item e a loja marcou que acabou."""
+    lista = ", ".join(f"*{n}*" for n in nomes)
+    if len(nomes) == 1:
+        return f"O sabor {lista} do *{produto}* acabou agora há pouco. 😔 Tirei do pedido."
+    return f"Os sabores {lista} do *{produto}* acabaram agora há pouco. 😔 Tirei do pedido."
+
+
+def preco_atualizado(name: str) -> str:
+    """O preço mudou no cardápio depois de o item entrar no carrinho."""
+    return f"O preço do *{name}* mudou no cardápio — já atualizei no seu pedido."
+
+
 def produto_inexistente(query: str) -> str:
     """O cliente entendeu-se perfeitamente; é a casa que não tem aquilo.
 

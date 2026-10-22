@@ -28,6 +28,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.agente import (
     InboundMessage,
+    drain,
     handle_inbound,
     load_or_create,
     reset_session,
@@ -49,6 +50,9 @@ from app.configuracao import get_logger, get_settings, setup_logging
 from app.textos import em_reais
 
 logger = get_logger(__name__)
+
+#: Quanto o shutdown espera os turnos em voo (ver `lifespan`).
+_SHUTDOWN_DRAIN_SECONDS = 45
 
 
 async def _pix_reminder_loop(settings: Any) -> None:
@@ -81,6 +85,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     reminder_task = asyncio.create_task(_pix_reminder_loop(settings))
     yield
+    # Redeploy/restart: o webhook já respondeu 200 para as mensagens que ainda
+    # estão na janela de agrupamento ou no meio de um turno, então o WhatsApp
+    # não reenvia nada. Sem esperar por elas, o cliente ficava sem resposta.
+    # O teto fica abaixo do `stop_grace_period` do compose.
+    try:
+        await asyncio.wait_for(drain(), timeout=_SHUTDOWN_DRAIN_SECONDS)
+    except TimeoutError:
+        logger.warning("shutdown: turnos ainda em andamento depois de %ss", _SHUTDOWN_DRAIN_SECONDS)
     reminder_task.cancel()
     with contextlib.suppress(asyncio.CancelledError):
         await reminder_task

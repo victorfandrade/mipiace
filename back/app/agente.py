@@ -3332,6 +3332,50 @@ def _pending(deps: AgentDeps, session: ConversationSession) -> CartItem | None:
     return session.cart.items[i] if i is not None else None
 
 
+def revalidar_carrinho(deps: AgentDeps, session: ConversationSession) -> list[str]:
+    """Confere o carrinho contra o cardápio DESTE turno e devolve os avisos.
+
+    O carrinho guarda nome, preço e sabores de quando o item entrou, e a
+    conversa vive até `SESSION_TTL_MINUTES`. Sem esta conferência, um sabor
+    marcado como esgotado no meio da conversa era vendido mesmo assim, o preço
+    cobrado era o antigo, e um produto apagado do cardápio fazia o fechamento
+    estourar no banco (chave estrangeira) e o cliente ficar sem resposta.
+
+    O que acabou sai do carrinho; preço mudado é atualizado. Qualquer mudança
+    gera aviso — e quem chama tira o resumo da tela, para o cliente confirmar
+    de novo o valor que vai pagar.
+    """
+    avisos: list[str] = []
+    mantidos: list[CartItem] = []
+    for item in session.cart.items:
+        product = product_of(deps, item)
+        if product is None or not product.is_available:
+            avisos.append(r.item_acabou_no_meio(item.product_name))
+            continue
+
+        disponiveis = {
+            c.id: c for g in product.groups for c in g.complements if c.is_available
+        }
+        acabaram = [c.name for c in item.complements if c.id not in disponiveis]
+        if acabaram:
+            item.complements = [c for c in item.complements if c.id in disponiveis]
+            avisos.append(r.sabores_acabaram_no_meio(acabaram, item.product_name))
+
+        preco_mudou = item.unit_base_price != product.base_price
+        item.unit_base_price = product.base_price
+        for complemento in item.complements:
+            atual = disponiveis[complemento.id].extra_price
+            if complemento.extra_price != atual:
+                complemento.extra_price = atual
+                preco_mudou = True
+        if preco_mudou:
+            avisos.append(r.preco_atualizado(item.product_name))
+        mantidos.append(item)
+
+    session.cart.items[:] = mantidos
+    return avisos
+
+
 def _new_item(
     session: ConversationSession, product: CatalogProduct, quantity: int = 1
 ) -> CartItem:
@@ -4600,12 +4644,6 @@ def resume_from_human(session: ConversationSession) -> None:
         _go(session, destino)
 
 
-#: O que o cliente diz quando quer o bot de volta. É uma lista curta e ela não
-#: obriga ninguém a falar assim: qualquer operação de pedido também traz a
-#: conversa de volta. Ela existe para "deixa pra lá, continua você" — que não
-
-
-
 async def cancel(deps: AgentDeps, session: ConversationSession) -> list[str]:
     """Cancela a conversa E o pedido real — as duas coisas, não só uma.
 
@@ -5216,7 +5254,19 @@ async def run(
     primeira_vez = not session.slots.get("ja_falamos")
     session.slots["ja_falamos"] = True
 
+    # O cardápio pode ter mudado desde que os itens entraram (sabor esgotado,
+    # preço novo, produto apagado). Se mudou, o resumo que está na tela já não
+    # é o que seria cobrado: ele sai, e o "sim" desta mensagem não cobra.
+    avisos_do_cardapio = revalidar_carrinho(deps, session)
+    if avisos_do_cardapio:
+        session.slots.pop(AWAITING_CONFIRM, None)
+        if session.state is S.CONFIRMANDO_PEDIDO:
+            _go(session, S.CONVERSANDO)
+
     turn = Turno()
+    if avisos_do_cardapio:
+        turn.say(*avisos_do_cardapio)
+        turn.changed = True
     turn.cart_no_inicio_do_turno = list(session.cart.items)
     # "um M de frutas vermelhas, um G de chocolate e um GG de morango" tem TRÊS
     # itens na mesma frase. `_flavors_into` varrendo o texto inteiro atrás de
@@ -5746,6 +5796,11 @@ async def notify_payment_approved(session: Any, order_id: UUID) -> None:
 
     Chamada pelo webhook do Mercado Pago. Nunca levanta: um erro aqui não pode
     fazer o provedor reenviar a notificação para sempre.
+
+    Roda sob o mesmo cadeado por telefone dos turnos (`_lock_for`) e relê a
+    conversa já dentro dele: sem isso, um turno do cliente em andamento —
+    que leu o estado ANTES do pagamento — salvava por cima e devolvia a
+    conversa para "aguardando pagamento" depois do Pix já confirmado.
     """
     try:
         conversation = await find_by_active_order(session, order_id)
@@ -5757,6 +5812,21 @@ async def notify_payment_approved(session: Any, order_id: UUID) -> None:
         logger.info("pagamento aprovado sem conversa associada (pedido %s)", order_id)
         return
 
+    async with _lock_for(conversation.phone):
+        try:
+            conversation = await find_by_active_order(session, order_id)
+        except Exception:
+            logger.exception("falha ao reler a conversa do pedido %s", order_id)
+            return
+        if conversation is None:
+            logger.info("conversa do pedido %s mudou de pedido antes do aviso", order_id)
+            return
+        await _notify_payment_locked(session, conversation, order_id)
+
+
+async def _notify_payment_locked(
+    session: Any, conversation: ConversationSession, order_id: UUID
+) -> None:
     code = await _order_code(session, order_id)
     text = r.pagamento_confirmado(code)
 
@@ -5847,7 +5917,11 @@ async def _maybe_remind_pending_pix(db: Any, conversation: ConversationSession) 
 
     conversation.slots[_PIX_REMINDER_SENT_KEY] = [*already_sent, milestone]
     await save_session(db, conversation)
+    # A marca vai para o banco ANTES de a mensagem sair: se algo falhar depois,
+    # o pior caso é um lembrete a menos — e não o mesmo lembrete a cada volta.
+    await db.commit()
     await _deliver(db, conversation, replies, conversation.channel)
+    await db.commit()
 
 
 async def send_pending_pix_reminders(db: Any) -> None:
@@ -5856,18 +5930,39 @@ async def send_pending_pix_reminders(db: Any) -> None:
     Chamada pelo laço periódico do `main.py`: não há fila nem cron — é uma
     tarefa asyncio dentro do próprio processo do backend, que é só o que este
     tamanho de sistema precisa (uma instância só).
+
+    Cada conversa é tratada sob o cadeado do telefone dela, relida dentro dele
+    (um turno em andamento pode ter mudado tudo) e comitada sozinha: antes era
+    uma transação para a varredura inteira, e um erro de banco numa conversa
+    abortava a transação de todas — o commit final falhava, as marcas de
+    lembrete se perdiam e as mensagens, já enviadas, saíam de novo na volta
+    seguinte.
     """
     result = await db.execute(
-        text(_SELECT + " WHERE state = :state AND channel = 'whatsapp'"),
+        text("SELECT phone, channel FROM conversations WHERE state = :state AND channel = 'whatsapp'"),
         {"state": S.AGUARDANDO_PAGAMENTO.value},
     )
-    conversations = [_row_to_session(row) for row in result]
-    for conversation in conversations:
-        try:
-            await _maybe_remind_pending_pix(db, conversation)
-        except Exception:
-            logger.exception("falha ao lembrar Pix pendente de %s", conversation.phone)
+    alvos = [(row[0], row[1]) for row in result]
     await db.commit()
+    for phone, channel in alvos:
+        try:
+            async with _lock_for(phone):
+                fresh = await db.execute(
+                    text(_SELECT + " WHERE phone = :phone AND channel = :channel"),
+                    {"phone": phone, "channel": channel},
+                )
+                row = fresh.first()
+                if row is None:
+                    continue
+                conversation = _row_to_session(row)
+                if conversation.state is not S.AGUARDANDO_PAGAMENTO:
+                    await db.commit()
+                    continue
+                await _maybe_remind_pending_pix(db, conversation)
+                await db.commit()
+        except Exception:
+            logger.exception("falha ao lembrar Pix pendente de %s", phone)
+            await db.rollback()
 
 
 def settings_snapshot() -> dict[str, Any]:

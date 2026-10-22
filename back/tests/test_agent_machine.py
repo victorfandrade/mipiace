@@ -583,6 +583,70 @@ async def test_confirmar_depois_do_resumo_gera_o_pix() -> None:
     assert session.cart.is_empty
 
 
+async def _ate_o_resumo(deps, session) -> None:
+    await montar_pote(deps, session)
+    await run(
+        deps,
+        session,
+        plano(op(Action.SET_FULFILLMENT, fulfillment="retirada"), op(Action.CLOSE_ORDER)),
+        "vou buscar, pode fechar",
+    )
+    assert session.state is S.CONFIRMANDO_PEDIDO
+
+
+@pytest.mark.asyncio
+async def test_sabor_que_acabou_depois_do_resumo_nao_e_cobrado() -> None:
+    """O lojista marcou "pistache acabou" com o resumo na tela: o "sim" não pode
+    cobrar um pote com pistache — o sabor sai e o bot pede outro."""
+    deps, session = build_deps(), build_session()
+    await _ate_o_resumo(deps, session)
+    pistache = deps.catalog.products[0].groups[0].complements[0]
+    pistache.is_available = False
+
+    replies = await run(deps, session, plano(op(Action.CONFIRM_ORDER)), "sim")
+
+    assert session.active_order_id is None, "não pode ter cobrado"
+    assert session.state is S.CONVERSANDO
+    assert any("acabou agora há pouco" in reply for reply in replies)
+    nomes = [c.name for c in session.cart.items[0].complements]
+    assert "Pistache" not in nomes
+
+
+@pytest.mark.asyncio
+async def test_preco_que_mudou_depois_do_resumo_reapresenta_o_total() -> None:
+    """Cobrar um valor diferente do que o cliente confirmou é o mesmo erro que
+    inventar preço: o resumo volta com o valor novo e só o próximo "sim" cobra."""
+    deps, session = build_deps(), build_session()
+    await _ate_o_resumo(deps, session)
+    deps.catalog.products[0].base_price = Decimal("35.00")
+
+    replies = await run(deps, session, plano(op(Action.CONFIRM_ORDER)), "sim")
+
+    assert session.active_order_id is None
+    assert session.state is S.CONFIRMANDO_PEDIDO
+    assert session.cart.subtotal == Decimal("35.00")
+    assert any("mudou no cardápio" in reply for reply in replies)
+    assert any("35,00" in reply for reply in replies)
+
+    await run(deps, session, plano(op(Action.CONFIRM_ORDER)), "sim")
+    assert session.state is S.AGUARDANDO_PAGAMENTO
+
+
+@pytest.mark.asyncio
+async def test_produto_apagado_do_cardapio_sai_do_carrinho() -> None:
+    """Sem isto o fechamento estourava a chave estrangeira de `order_items` e o
+    cliente ficava sem resposta."""
+    deps, session = build_deps(), build_session()
+    await _ate_o_resumo(deps, session)
+    deps.catalog.products.pop(0)
+
+    replies = await run(deps, session, plano(op(Action.CONFIRM_ORDER)), "sim")
+
+    assert session.active_order_id is None
+    assert session.cart.is_empty
+    assert any("Pote 500ml" in reply and "acabou" in reply for reply in replies)
+
+
 @pytest.mark.asyncio
 async def test_cliente_decide_pagar_no_cartao_e_bot_confirma_na_hora() -> None:
     """"quero pagar com cartão" é decisão — não é FAQ, é set_payment_method."""
