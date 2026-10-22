@@ -605,13 +605,20 @@ RANGE_DAYS: dict[str, int] = {"hoje": 1, "semana": 7, "mes": 30}
 #: regra em dois lugares, os SQLs por período reaproveitam este fragmento.
 _VALID_SALE = "o.payment_status = 'pago' AND o.status <> 'cancelado'"
 
-#: Início da janela: hoje = só hoje; semana = últimos 7 dias, contando hoje.
-_WINDOW_START = "date_trunc('day', now()) - make_interval(days => :days - 1)"
+#: "Hoje" é o dia NA LOJA (`:tz`, de `STORE_TIMEZONE`), não o do banco, que
+#: roda em UTC — sem isto o dia virava às 21h de Brasília. `now() AT TIME ZONE
+#: :tz` dá a hora local; o `AT TIME ZONE :tz` de fora devolve a meia-noite local
+#: como instante (timestamptz), que é o que se compara com `created_at`.
+_LOCAL_TODAY = "date_trunc('day', now() AT TIME ZONE :tz)"
 
-_PERIOD_CTE = """
+#: Início da janela: hoje = só hoje; semana = últimos 7 dias, contando hoje.
+_WINDOW_START = f"(({_LOCAL_TODAY} - make_interval(days => :days - 1)) AT TIME ZONE :tz)"
+
+_PERIOD_CTE = f"""
 WITH bounds AS (
-    SELECT date_trunc('day', now()) - make_interval(days => :days - 1) AS inicio,
-           date_trunc('day', now()) - make_interval(days => 2 * :days - 1) AS inicio_anterior
+    SELECT {_WINDOW_START} AS inicio,
+           (({_LOCAL_TODAY} - make_interval(days => 2 * :days - 1)) AT TIME ZONE :tz)
+               AS inicio_anterior
 )
 """
 
@@ -643,17 +650,26 @@ GROUP BY 1
 )
 
 # generate_series garante dia sem venda no gráfico (senão a linha "pula" datas).
+# Agrega aqui em vez de usar `vw_daily_sales`, que agrupa pelo dia em UTC.
 _DAILY_SQL = text(
-    """
+    f"""
 SELECT d.dia::date            AS dia,
        coalesce(v.pedidos, 0) AS pedidos,
        coalesce(v.total, 0)   AS total
 FROM generate_series(
-        date_trunc('day', now()) - make_interval(days => :days - 1),
-        date_trunc('day', now()),
+        {_LOCAL_TODAY} - make_interval(days => :days - 1),
+        {_LOCAL_TODAY},
         interval '1 day'
      ) AS d(dia)
-LEFT JOIN vw_daily_sales v ON v.dia = d.dia::date
+LEFT JOIN (
+    SELECT (o.created_at AT TIME ZONE :tz)::date AS dia,
+           count(*)                              AS pedidos,
+           coalesce(sum(o.total), 0)             AS total
+    FROM orders o
+    WHERE {_VALID_SALE}
+      AND o.created_at >= {_WINDOW_START}
+    GROUP BY 1
+) v ON v.dia = d.dia::date
 ORDER BY d.dia
 """
 )
@@ -681,7 +697,7 @@ SELECT h.hora                 AS hora,
        coalesce(v.receita, 0) AS receita
 FROM generate_series(0, 23) AS h(hora)
 LEFT JOIN (
-    SELECT extract(hour FROM o.created_at)::int AS hora,
+    SELECT extract(hour FROM o.created_at AT TIME ZONE :tz)::int AS hora,
            count(*)                             AS pedidos,
            coalesce(sum(o.total), 0)            AS receita
     FROM orders o
@@ -694,18 +710,22 @@ ORDER BY h.hora
 )
 
 
+def _tz() -> str:
+    return get_settings().store_timezone
+
+
 async def summary_totals(session: AsyncSession, *, days: int) -> dict[str, Any]:
-    row = (await session.execute(_SUMMARY_SQL, {"days": days})).mappings().one()
+    row = (await session.execute(_SUMMARY_SQL, {"days": days, "tz": _tz()})).mappings().one()
     return dict(row)
 
 
 async def summary_by_status(session: AsyncSession, *, days: int) -> dict[str, int]:
-    rows = (await session.execute(_STATUS_SQL, {"days": days})).mappings().all()
+    rows = (await session.execute(_STATUS_SQL, {"days": days, "tz": _tz()})).mappings().all()
     return {row["status"]: int(row["quantidade"]) for row in rows}
 
 
 async def daily_sales(session: AsyncSession, *, days: int) -> list[dict[str, Any]]:
-    rows = (await session.execute(_DAILY_SQL, {"days": days})).mappings().all()
+    rows = (await session.execute(_DAILY_SQL, {"days": days, "tz": _tz()})).mappings().all()
     return [dict(row) for row in rows]
 
 
@@ -713,7 +733,7 @@ async def product_sales(
     session: AsyncSession, *, limit: int = 10, days: int = 7
 ) -> list[dict[str, Any]]:
     rows = (
-        (await session.execute(_PRODUCT_SQL, {"limit": limit, "days": days}))
+        (await session.execute(_PRODUCT_SQL, {"limit": limit, "days": days, "tz": _tz()}))
         .mappings()
         .all()
     )
@@ -721,7 +741,7 @@ async def product_sales(
 
 
 async def hourly_sales(session: AsyncSession, *, days: int = 7) -> list[dict[str, Any]]:
-    rows = (await session.execute(_HOURLY_SQL, {"days": days})).mappings().all()
+    rows = (await session.execute(_HOURLY_SQL, {"days": days, "tz": _tz()})).mappings().all()
     return [dict(row) for row in rows]
 
 

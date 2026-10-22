@@ -166,6 +166,10 @@ class Settings(BaseSettings):
     store_delivery_area: str | None = None
     #: "40 a 60 minutos"
     store_delivery_estimate: str | None = None
+    #: Fuso da loja, para o "hoje" e as vendas por hora do dashboard. O banco
+    #: roda em UTC: sem isto o dia virava às 21h de Brasília e o gráfico por
+    #: hora saía três horas adiantado.
+    store_timezone: str = "America/Sao_Paulo"
 
     @field_validator("allowed_phones", mode="before")
     @classmethod
