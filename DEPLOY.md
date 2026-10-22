@@ -251,6 +251,13 @@ O nome do container do banco muda conforme o deploy (confira com `docker ps`);
 o script assume `mi-piace_mi-piace-db-1` (padrão do Easypanel) e aceita
 `DB_CONTAINER=outro-nome /root/backup_db.sh` para qualquer outro.
 
+O script sai com erro (e **não** apaga backup antigo nenhum) se o `pg_dump`
+falhar ou o dump vier incompleto — confira o `/root/backup_db.log` de vez em
+quando. A cópia em `/root/backup_db.sh` não se atualiza sozinha: depois de
+mudar o script no repositório, copie de novo. E os backups ficam na mesma VPS
+do banco: se a máquina for perdida, vão junto. Copie-os periodicamente para
+fora (outro servidor, um bucket, o seu computador com `scp`).
+
 Restaurar:
 
 ```bash

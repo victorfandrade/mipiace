@@ -44,24 +44,24 @@ para o cliente.
        ▼
   ┌─────────────────────────── BACKEND (FastAPI) ────────────────────────────┐
   │                                                                          │
-  │   webhooks.py  ──►  inbox.py  ──►  runner.py                             │
+  │   api.py       ──►  submit()  ──►  handle_inbound()                      │
   │   (valida e         (junta os       (orquestra o turno)                  │
   │    responde 200)     balões)             │                               │
   │                                          ▼                               │
   │                              ┌────────────────────────┐                  │
-  │                              │  llm_openai.py         │  A IA lê a       │
+  │                              │  OpenAILLMClient       │  A IA lê a       │
   │                              │  "o que ele quis?"     │  mensagem e      │
   │                              └───────────┬────────────┘  devolve         │
   │                                          │               OPERAÇÕES       │
   │                                          ▼                               │
   │                              ┌────────────────────────┐                  │
-  │                              │  operations.py         │  O código        │
+  │                              │  apply()               │  O código        │
   │                              │  valida e aplica       │  confere contra  │
   │                              │  contra o CATÁLOGO     │  o que existe    │
   │                              └───────────┬────────────┘                  │
   │                                          ▼                               │
   │                              ┌────────────────────────┐                  │
-  │                              │  machine.py            │  O que o bot     │
+  │                              │  run() / _next_step()  │  O que o bot     │
   │                              │  conduz o turno        │  fala agora      │
   │                              └───────────┬────────────┘                  │
   │                                          ▼                               │
@@ -73,6 +73,9 @@ para o cliente.
        │  HTTP + X-API-Key
   FRONTEND (React) — Produção, Produtos, Conversas, Dashboard
 ```
+
+Os nomes dentro do quadro (menos `api.py` e `textos.py`) são funções e
+classes de `back/app/agente.py`, que é um arquivo só, dividido em seções.
 
 **A frase que governa o projeto inteiro:**
 
@@ -133,15 +136,15 @@ Três convenções que ajudam a se achar:
 
 | Arquivo | Linhas | O que tem dentro |
 |---|---|---|
-| `agente.py` | ~4.400 | O agente inteiro, em seções, na ordem das dependências: o plano que a LLM devolve, os estados e transições, o resolvedor que casa o texto do cliente com o cardápio, o FAQ, o ritmo de envio, o prompt, os clientes de LLM (real e falso), o WhatsApp, o agrupador de balões, a sessão, o fechamento com Pix, as operações, a máquina de um turno e a orquestração. Quem chama de fora usa só o fim: `handle_inbound`, `handle_outbound_echo`, `notify_payment_approved`. |
-| `textos.py` | ~600 | Toda frase que o cliente lê. Funções puras: entra dado, sai texto. **É o arquivo que se abre para mudar o que o bot fala** — nenhuma lógica mora aqui. |
-| `api.py` | ~900 | As 38 rotas HTTP e as dependências delas. Sete routers com nome próprio (`rotas_produtos`, `rotas_pedidos`, `rotas_saude`…), que o `main.py` liga. |
-| `esquemas.py` | ~480 | Os schemas Pydantic de entrada e saída. **Os nomes dos campos aqui são as chaves do JSON** que o painel lê. Ficam separados das rotas porque os serviços também os montam. |
-| `servicos.py` | ~1.630 | Catálogo, pedidos, pagamentos, clientes, conversas, métricas, preços e o provedor de Pix — nessa ordem, que é a ordem das dependências. |
+| `agente.py` | ~6.000 | O agente inteiro, em seções, na ordem das dependências: o plano que a LLM devolve, os estados e transições, o resolvedor que casa o texto do cliente com o cardápio, o FAQ, o ritmo de envio, o prompt, os clientes de LLM (real e falso), o WhatsApp, o agrupador de balões, a sessão, o fechamento com Pix, as operações, a máquina de um turno e a orquestração. Quem chama de fora usa só o fim: `handle_inbound`, `handle_outbound_echo`, `notify_payment_approved`. |
+| `textos.py` | ~850 | Toda frase que o cliente lê. Funções puras: entra dado, sai texto. **É o arquivo que se abre para mudar o que o bot fala** — nenhuma lógica mora aqui. |
+| `api.py` | ~930 | As 39 rotas HTTP e as dependências delas. Sete routers com nome próprio (`rotas_produtos`, `rotas_pedidos`, `rotas_saude`…), que o `main.py` liga. |
+| `esquemas.py` | ~530 | Os schemas Pydantic de entrada e saída. **Os nomes dos campos aqui são as chaves do JSON** que o painel lê. Ficam separados das rotas porque os serviços também os montam. |
+| `servicos.py` | ~1.860 | Catálogo, pedidos, pagamentos, clientes, conversas, métricas, preços e o provedor de Pix — nessa ordem, que é a ordem das dependências. |
 | `banco.py` | ~720 | As 14 tabelas (SQLAlchemy), a conexão e o `init_db`. **O nome do atributo é o nome da coluna**: não há nome explícito em `mapped_column`. |
 | `dominio.py` | ~280 | Carrinho, cardápio e enums. Não importa nada do projeto — dá para usar num teste sem banco. A conta do pedido mora aqui, e é uma só. |
-| `configuracao.py` | ~260 | `Settings` (todo segredo vem do ambiente), o log e a checagem da chave de API. Os nomes dos campos viram as variáveis de ambiente. |
-| `main.py` | ~280 | Monta o FastAPI, o CORS, os cabeçalhos de segurança e o tratamento de erro; liga os sete routers. No fim, a conversa pelo terminal (`python -m app.main`). |
+| `configuracao.py` | ~285 | `Settings` (todo segredo vem do ambiente), o log e a checagem da chave de API. Os nomes dos campos viram as variáveis de ambiente. |
+| `main.py` | ~315 | Monta o FastAPI, o CORS, os cabeçalhos de segurança e o tratamento de erro; liga os sete routers. No fim, a conversa pelo terminal (`python -m app.main`). |
 
 ### `front/src/` — quatorze arquivos
 
@@ -150,16 +153,16 @@ Três convenções que ajudam a se achar:
 | `pagina-produtos.tsx` | ~1.560 | A tela de Produtos e os nove diálogos e cartões dela. É a única tela que grava dados: o CRUD do cardápio, que muda todo dia. |
 | `pagina-dashboard.tsx` | ~555 | Os números do dia e os gráficos. Só leitura. |
 | `pagina-conversas.tsx` | ~400 | O histórico das conversas e o botão que chama um atendente humano. |
-| `pagina-producao.tsx` | ~366 | O Kanban dos pedidos: só muda o status. |
+| `pagina-producao.tsx` | ~850 | O Kanban dos pedidos, o alerta de pedido pago depois de cancelado e o lançamento manual. |
 | `ui.tsx` | ~694 | Botão, card, diálogo, tabela… vieram do shadcn/ui e quase nunca mudam. |
 | `comuns.tsx` | ~419 | Moldura da página, cabeçalho com as abas, estados de carregando/erro/vazio, botão de recarregar e a lista que se arrasta. |
-| `dados.ts` | ~501 | Os hooks de react-query. As telas não chamam a API direto: chamam um hook daqui. |
-| `api.ts` | ~381 | O único lugar do painel que faz `fetch`. Põe a chave no header e traduz erro em mensagem legível. |
+| `dados.ts` | ~560 | Os hooks de react-query. As telas não chamam a API direto: chamam um hook daqui. |
+| `api.ts` | ~390 | O único lugar do painel que faz `fetch`. Põe a chave no header e traduz erro em mensagem legível. |
 | `formato.ts` | ~310 | Dinheiro, data, telefone, rótulos e cores de status, e o que converte a resposta da API. |
-| `tipos.ts` | ~306 | Os tipos que espelham `back/app/esquemas.py`, campo por campo. |
+| `tipos.ts` | ~330 | Os tipos que espelham `back/app/esquemas.py`, campo por campo. |
 | `App.tsx` | ~55 | As rotas do painel e a página 404. |
 | `main.tsx` | 8 | O ponto de entrada. |
-| `api.test.ts`, `formato.test.ts`, `pagina-producao.test.tsx` | ~400 | Os 40 testes do painel. |
+| `api.test.ts`, `formato.test.ts`, `pagina-producao.test.tsx` | ~440 | Os 44 testes do painel. |
 
 ---
 
@@ -172,7 +175,7 @@ token, descarta o que não é conversa individual e responde `200` na hora —
 webhook lento é reentregue, e reentrega vira pedido duplicado.
 
 **2. Espera o cliente parar de digitar.** Quem pede pelo WhatsApp escreve
-picado: "quero um pote" / "G" / "de pistache". `inbox.py` segura por
+picado: "quero um pote" / "G" / "de pistache". o agrupador de balões (`submit`, no `agente.py`) segura por
 `WA_DEBOUNCE_SECONDS` e junta tudo num texto só. Um cadeado por telefone (na
 mesma seção) garante que o turno de UM cliente nunca rode duas vezes ao mesmo
 tempo — sem isso, uma mensagem que chega enquanto o turno anterior ainda está
@@ -196,15 +199,15 @@ escreve a **situação**: o que está no carrinho (numerado como o cliente vê),
 que falta escolher, se há um resumo aguardando confirmação. É a situação que
 permite resolver "esse mesmo", "o segundo" e "tira o médio".
 
-**5. A IA traduz.** `llm_openai.py` chama a OpenAI obrigando um *tool call*. A
+**5. A IA traduz.** `OpenAILLMClient` chama a OpenAI obrigando um *tool call*. A
 resposta é um `AgentPlan`: uma lista de operações. Uma mensagem pode ter várias
 — "tira o primeiro, põe um grande de chocolate e quero entrega" são três.
 
-**6. O código valida e aplica.** `operations.py` pega cada operação e confere
+**6. O código valida e aplica.** `apply()` pega cada operação e confere
 contra o catálogo: o produto existe? está disponível? o nome é ambíguo? Só
 então mexe no pedido.
 
-**7. O turno decide a resposta.** `machine.py` olha onde o pedido está e faz
+**7. O turno decide a resposta.** `_next_step()` olha onde o pedido está e faz
 **uma** pergunta — a do ponto em que ele parou.
 
 **8. Sai.** `textos.py` escreve o texto; o ritmo de envio segura a entrega para o
@@ -215,21 +218,22 @@ bot não responder em 200 ms nem disparar três mensagens no mesmo segundo.
 | Risco | Como o sistema barra |
 |---|---|
 | **Corrigir criar item novo** (o cliente paga duas vezes) | `UPDATE_ITEM`/`REMOVE_ITEM`/`REPLACE_ITEM` são operações distintas de `ADD_ITEM`, e o executor as aplica no item existente. É o teste `trocar_sabor` no eval. |
-| **A IA inventar produto ou sabor** | `resolver.py` e `catalog.product_by_name()`: o que não casa com o catálogo é descartado, e o bot repergunta. |
-| **A IA decidir preço** | Ela não vê preço nenhum na saída. A conta é `domain/cart.py`, sempre. |
+| **A IA inventar produto ou sabor** | o resolvedor do `agente.py` e `CatalogSnapshot.product_by_name()`: o que não casa com o catálogo é descartado, e o bot repergunta. |
+| **A IA decidir preço** | Ela não vê preço nenhum na saída. A conta é `Cart` em `dominio.py`, sempre. |
 | **Cobrar sem confirmação** | O Pix só sai de `CONFIRMANDO_PEDIDO`, e só depois de o cliente ver o resumo. Resposta morna ("pode ser") faz o bot perguntar uma vez mais. |
 | **Sabor repetido no mesmo item** | `apply_flavors` recusa o id que já está lá. |
 | **Pergunta derrubar o pedido** | `ANSWER_QUESTION` não mexe no carrinho; no fim do turno o bot devolve o cliente ao ponto em que estava. |
 | **Mensagem entregue duas vezes** | Índice único em `conversation_messages.provider_message_id`. |
-| **A IA inventar o endereço** | `operations._disse_isso()`: um campo de endereço só entra se aparecer na mensagem do cliente. É o único dado do pedido **sem catálogo** para contradizer o modelo — e ele já preencheu um bairro inventado a partir de um "sim". |
+| **A IA inventar o endereço** | `_disse_isso()`: um campo de endereço só entra se aparecer na mensagem do cliente. É o único dado do pedido **sem catálogo** para contradizer o modelo — e ele já preencheu um bairro inventado a partir de um "sim". |
 | **"pode fechar" repetir o pedido** | O histórico é contexto, não tarefa: a regra 11 do prompt proíbe reemitir `add_item` do que já está na situação. Um cliente chegou a pagar em dobro por isso. |
+| **Cobrar o que já acabou** | `revalidar_carrinho()`: a cada turno o carrinho é conferido contra o cardápio do momento. Sabor esgotado ou produto apagado sai, preço mudado é atualizado — e o resumo que estava na tela perde a validade, então o "sim" daquela mensagem não cobra. |
 | **Ficar mudo** | Nenhum caminho devolve lista vazia: há fallback progressivo e, em atendimento humano, o bot continua ouvindo. |
 
 ### Quando a IA falha
 
-`llm_openai.py` **nunca levanta exceção**: timeout, rate limit, chave errada ou
+`OpenAILLMClient` **nunca levanta exceção**: timeout, rate limit, chave errada ou
 resposta sem tool call viram um plano vazio. O executor então cai no fallback de
-`machine.py`, que é progressivo: primeiro reformula, depois reformula de outro
+`_fallback()`, que é progressivo: primeiro reformula, depois reformula de outro
 jeito, e só na terceira oferece chamar uma pessoa. Nunca joga o cardápio inteiro
 na cara do cliente.
 
@@ -275,7 +279,7 @@ pegar querendo criar um `AGUARDANDO_SIM`, o desenho está sendo desfeito.
 
 ## 7. O banco
 
-Treze tabelas. As que importam:
+Quatorze tabelas, mais a `schema_migrations` de controle. As que importam:
 
 ```
 products ──┐
@@ -304,13 +308,26 @@ entender.
 
 Outros detalhes que evitam surpresa:
 
-- **`back/db/schema.sql` é a fonte da verdade**, não `models.py`. Não existe
+- **`back/db/schema.sql` é a fonte da verdade**, não `banco.py`. Não existe
   `create_all()` e não há Alembic: mudança de schema vira um arquivo em
   `back/db/migrations/`, aplicado à mão e anotado no `DEPLOY.md`.
 - `order_items` e `order_item_complements` guardam **snapshot** do nome e do
   preço. Renomear um sabor não reescreve o histórico de vendas.
 - `conversations.cart` é JSONB: o carrinho em construção vive ali até virar
   pedido.
+- **Cartão/dinheiro vira pago ao finalizar.** Esses pedidos nascem
+  `pendente` (quem cobra é o motoboy ou o balcão) e o Kanban, ao mover para
+  *Finalizado*, marca como `pago`. É isso que os faz entrar no dashboard, que
+  só conta venda paga. Pix pendente nunca é quitado assim: esse só o
+  provedor confirma.
+- **Cancelar invalida o Pix.** `update_order_status` cancela no Mercado Pago a
+  cobrança pendente do pedido. Se mesmo assim chegar um pagamento (os dois se
+  cruzaram), o pedido continua cancelado, fica `pago`, o cliente não recebe
+  "confirmado" e o Kanban mostra um alerta no topo para a loja produzir ou
+  estornar.
+- **As métricas usam o dia da loja** (`STORE_TIMEZONE`, padrão
+  `America/Sao_Paulo`), não o do banco, que roda em UTC. A view
+  `vw_daily_sales` continua no schema, mas o dashboard não a usa mais.
 - `webhook_events` tem `UNIQUE (source, external_id)` — é ela que impede o
   mesmo aviso de pagamento de ser processado duas vezes.
 
@@ -321,7 +338,7 @@ Outros detalhes que evitam surpresa:
 | Serviço | Para quê | Sem ele |
 |---|---|---|
 | **Evolution API** | Mandar e receber WhatsApp, e baixar o conteúdo de uma nota de voz recebida. Gateway self-hosted; pareia por QR code, não exige conta comercial aprovada. | Com `FAKE_MODE=true` as mensagens vão para um canal em memória. |
-| **OpenAI** | Traduzir a mensagem em operações, e transcrever nota de voz do cliente. | Com `FAKE_MODE=true` entra o `llm_fake.py`; a transcrição usa `FakeAudioTranscriber`, que só decodifica os bytes recebidos como texto (não reconhece voz de verdade). |
+| **OpenAI** | Traduzir a mensagem em operações, e transcrever nota de voz do cliente. | Com `FAKE_MODE=true` entra o `FakeLLMClient`; a transcrição usa `FakeAudioTranscriber`, que só decodifica os bytes recebidos como texto (não reconhece voz de verdade). |
 | **Mercado Pago** | Emitir o Pix e avisar quando cai. | Com `FAKE_MODE=true` entra o `FakePaymentProvider`. |
 
 **Com `FAKE_MODE=true` o sistema inteiro roda sem uma única chave.** É assim
@@ -354,8 +371,8 @@ Duas notas de produção:
    │       add_item(Pote 500ml, [Pistache, Morango])
    │       set_fulfillment(entrega)
    │       update_address(Rua das Flores, 123)
-   ├─ operations.apply() × 3 ............ confere no catálogo e aplica
-   ├─ machine._next_step() .............. "falta o bairro"
+   ├─ apply() × 3 ....................... confere no catálogo e aplica
+   ├─ _next_step() ...................... "falta o bairro"
    ├─ save_session() + log_message() .... grava estado e auditoria
    └─ Evolution sendText ................ com "digitando..." proporcional
 ```
@@ -426,11 +443,11 @@ responde "o agente entende linguagem natural?".
   ```
 
   Manda as mesmas falas para a OpenAI de verdade e confere o que ela entendeu.
-  É o único teste que cobre `prompts.py` e `llm_openai.py`. Gasta token, então
+  É o único teste que cobre o prompt e o `OpenAILLMClient`. Gasta token, então
   fica fora da execução padrão (`addopts = -m 'not eval'`).
 
 Falha no eval ao vivo **em geral não é bug de código, é o prompt**. O conserto
-costuma ser ajustar a descrição da ação em `prompts.py` e rodar de novo.
+costuma ser ajustar a descrição da ação na seção do prompt do `agente.py` e rodar de novo.
 
 Uma nota sobre a suíte: os testes do executor escrevem o plano da IA à mão, de
 propósito — o que está sob teste ali é o executor. É por isso que os evals
@@ -445,8 +462,8 @@ existem separados.
 | Uma resposta nova do bot | `textos.py` (só texto) |
 | Uma operação nova do pedido | `agente.py`: a `Action` no plano, a descrição dela no prompt, e o que ela faz nas operações — **e um caso em `tests/eval_cases.py`** |
 | Responder uma pergunta nova | a seção de FAQ do `agente.py` e o tópico em `QUESTION_TOPICS` |
-| Um campo novo no produto | `db/schema.sql` + migração, `db/models.py`, `schemas/product.py`, `services/catalog.py` e a tela |
-| Uma configuração nova | `core/config.py` **e** `back/.env.example` (há um teste que exige os dois) |
+| Um campo novo no produto | `db/schema.sql` + migração, `banco.py`, `esquemas.py`, a seção de catálogo de `servicos.py` e a tela |
+| Uma configuração nova | `configuracao.py` **e** `back/.env.example` (há um teste que exige os dois) |
 | Uma tela nova | um `front/src/pagina-*.tsx`, usando `Page`/`PageTitle` de `comuns.tsx`, e a rota em `App.tsx` |
 | Um endpoint novo | `back/app/api.py`, o schema em `esquemas.py`, e a função em `front/src/api.ts` |
 
@@ -487,6 +504,7 @@ STORE_ADDRESS=Rua das Palmeiras, 45 — Centro
 STORE_DELIVERY_AREA=Centro e Jardim América
 STORE_DELIVERY_ESTIMATE=40 a 60 minutos
 DELIVERY_FEE=7.00
+STORE_TIMEZONE=America/Sao_Paulo   # o "hoje" e as horas do dashboard
 ```
 
 No painel, o equivalente são `VITE_STORE_NAME` e `VITE_STORE_LOGO_URL` (ver
