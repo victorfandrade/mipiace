@@ -58,6 +58,48 @@ def test_audio_transcriber_liga_o_max_retries_do_sdk(com_chave_e_retries) -> Non
     assert _AsyncOpenAIFalso.ultima_chamada["max_retries"] == 5
 
 
+class _ChatQueRegistra:
+    """Cliente de mentira que só guarda os argumentos de `chat.completions.create`."""
+
+    def __init__(self) -> None:
+        self.kwargs: dict[str, Any] = {}
+        self.chat = self
+        self.completions = self
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.kwargs = kwargs
+        return None
+
+
+async def _argumentos_da_chamada(settings) -> dict[str, Any]:
+    falso = _ChatQueRegistra()
+    await OpenAILLMClient(settings, client=falso).interpret(
+        catalog=CatalogSnapshot(), history=[], message="oi"
+    )
+    return falso.kwargs
+
+
+@pytest.mark.asyncio
+async def test_modelo_de_raciocinio_recebe_effort_e_max_completion_tokens(monkeypatch) -> None:
+    """GPT-6 Luna só faz function calling na Chat Completions com effort "none",
+    e modelos de raciocínio recusam o `max_tokens` obsoleto."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "openai_reasoning_effort", "none")
+    kwargs = await _argumentos_da_chamada(settings)
+    assert kwargs["reasoning_effort"] == "none"
+    assert kwargs["max_completion_tokens"] == settings.llm_max_tokens
+    assert "max_tokens" not in kwargs
+
+
+@pytest.mark.asyncio
+async def test_sem_effort_configurado_o_parametro_nao_vai(monkeypatch) -> None:
+    """gpt-4o/gpt-4o-mini recusam `reasoning_effort`: vazio no .env = não mandar."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "openai_reasoning_effort", None)
+    kwargs = await _argumentos_da_chamada(settings)
+    assert "reasoning_effort" not in kwargs
+
+
 # ---------------------------------------------------------------------------
 # Sanidade do que a tool call devolve — a LLM não é obrigada a ser razoável
 # ---------------------------------------------------------------------------

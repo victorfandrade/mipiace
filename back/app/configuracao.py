@@ -59,7 +59,13 @@ class Settings(BaseSettings):
 
     # --- LLM (OpenAI) --------------------------------------------------------
     openai_api_key: str | None = None
-    openai_model: str = "gpt-4o"
+    openai_model: str = "gpt-6-luna"
+    #: `reasoning_effort` mandado à OpenAI. O GPT-6 Luna é um modelo de
+    #: raciocínio, e na Chat Completions ele só aceita function calling com o
+    #: esforço em "none" — com o padrão dele ("medium") o agente não recebe o
+    #: tool call. Vazio = não manda o parâmetro, que é o que modelos sem
+    #: raciocínio (gpt-4o, gpt-4o-mini) exigem: eles recusam o campo.
+    openai_reasoning_effort: str | None = "none"
     llm_max_tokens: int = 1024
     llm_timeout_seconds: float = 20.0
     #: Retentativas automáticas do SDK da OpenAI (chat e transcrição) diante de
@@ -183,6 +189,14 @@ class Settings(BaseSettings):
                 for p in value
                 if "".join(ch for ch in str(p) if ch.isdigit())
             ]
+        return value
+
+    @field_validator("openai_reasoning_effort", mode="before")
+    @classmethod
+    def _empty_effort(cls, value: object) -> object:
+        """`OPENAI_REASONING_EFFORT=` no .env quer dizer "não mande"."""
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
     @field_validator("cors_origins", mode="before")

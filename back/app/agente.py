@@ -1461,16 +1461,22 @@ class OpenAILLMClient:
         situation: str = "",
     ) -> AgentPlan:
         inicio = time.monotonic()
+        # `max_completion_tokens`, e não `max_tokens`: o segundo está obsoleto e
+        # modelos de raciocínio o recusam; o primeiro vale para todos.
+        extra: dict[str, Any] = {}
+        if self._settings.openai_reasoning_effort:
+            extra["reasoning_effort"] = self._settings.openai_reasoning_effort
         try:
             client = self._ensure_client()
             response = await client.chat.completions.create(
                 model=self._settings.openai_model,
-                max_tokens=self._settings.llm_max_tokens,
+                max_completion_tokens=self._settings.llm_max_tokens,
                 messages=self._messages(
                     _system_text(catalog, situation), history, message
                 ),
                 tools=[self._tool],
                 tool_choice={"type": "function", "function": {"name": TOOL_NAME}},
+                **extra,
             )
         except Exception:
             # Timeout, rate limit, chave inválida: a conversa continua viva.
