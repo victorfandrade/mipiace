@@ -455,9 +455,14 @@ def _match_names(query: str, items: Sequence[T]) -> list[T]:
     #    descrição do GG ("Dois potes G") e o cliente que queria dois potes
     #    médios levava um de R$ 90 sem ser perguntado. Com "pote" na busca, os
     #    três tamanhos entram como candidatos e a máquina pergunta qual é.
+    #    O trecho tem que COMEÇAR no início de uma palavra: "pote g" ainda
+    #    casa com "pote grande", mas "oi" não casa mais com o "oi" de dentro
+    #    de "Dois potes G" — era assim que um simples "oi" virava um COMBO.
     buscas = {cleaned, _singular(cleaned)}
     in_description = [
-        item for item, _, desc in pairs if desc and any(b in desc for b in buscas)
+        item
+        for item, _, desc in pairs
+        if desc and any(re.search(rf"\b{re.escape(b)}", desc) for b in buscas)
     ]
     if in_description:
         return in_description

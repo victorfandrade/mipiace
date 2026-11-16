@@ -144,6 +144,27 @@ def test_complemento_inexistente(catalog: CatalogSnapshot) -> None:
     assert match.status is MatchStatus.NOT_FOUND
 
 
+def test_descricao_so_casa_a_partir_do_inicio_de_palavra() -> None:
+    """ "oi" não pode casar com o "oi" de dentro de "Dois potes G".
+
+    Era assim que um simples "oi" do cliente virava um COMBO de R$ 90 no
+    carrinho: a busca na descrição era substring crua. Agora o trecho precisa
+    começar numa palavra — o que mantém "pote g" casando com "pote grande"
+    (ver test_agent_phrases.py).
+    """
+    combo = CatalogProduct(
+        id=uuid4(),
+        name="COMBO 2 G 1000ml",
+        description="Dois potes G: escolha 6 sabores.",
+        base_price=Decimal("90.00"),
+    )
+    catalogo = CatalogSnapshot(products=[combo])
+
+    assert resolve_product("oi", catalogo).status is MatchStatus.NOT_FOUND
+    # A descrição continua valendo quando o cliente usa as palavras dela.
+    assert resolve_product("dois potes", catalogo).ok
+
+
 # --- utilitários ------------------------------------------------------------
 
 def test_split_queries() -> None:
