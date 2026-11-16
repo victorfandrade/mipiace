@@ -17,7 +17,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.agente import MatchStatus, resolve_complement, resolve_product
+from app.agente.resolvedor import MatchStatus, resolve_complement, resolve_product
 from app.dominio import (
     CatalogComplement,
     CatalogGroup,

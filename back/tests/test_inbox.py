@@ -1,4 +1,4 @@
-"""Agrupamento de mensagens seguidas (app/agent/inbox.py).
+"""Agrupamento de mensagens seguidas (app/agente/agrupador.py).
 
 Cobre o comportamento que o cliente percebe: escrever picado deve render uma
 resposta só, considerando tudo o que ele escreveu.
@@ -10,8 +10,8 @@ import asyncio
 
 import pytest
 
-from app import agente as inbox
-from app.agente import InboundMessage
+from app.agente import agrupador as inbox
+from app.agente.canais import InboundMessage
 from app.configuracao import get_settings
 
 

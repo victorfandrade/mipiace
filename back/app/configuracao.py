@@ -98,7 +98,7 @@ class Settings(BaseSettings):
     # ar sem risco de atender cliente de verdade pela metade.
     allowed_phones: Annotated[list[str], NoDecode] = Field(default_factory=list)
 
-    # --- Ritmo de envio no WhatsApp (ver app/agent/pacing.py) ----------------
+    # --- Ritmo de envio no WhatsApp (ver app/agente/ritmo.py) ----------------
     # O cliente é não-oficial: o que protege o número é o bot não se comportar
     # como bot. Estes três números são o freio.
     #: Velocidade média de digitação simulada, em palavras por minuto.
@@ -111,7 +111,7 @@ class Settings(BaseSettings):
     #: Janela para juntar mensagens seguidas do mesmo cliente antes de pensar.
     #: Quem pede pelo WhatsApp escreve picado ("quero um pote" / "G" / "de
     #: pistache"); responder balão a balão gera três respostas e confunde a
-    #: máquina de estados. 0 desliga o agrupamento (ver app/agent/inbox.py).
+    #: máquina de estados. 0 desliga o agrupamento (ver app/agente/agrupador.py).
     wa_debounce_seconds: float = 3.0
 
     # --- Mercado Pago --------------------------------------------------------

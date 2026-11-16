@@ -13,18 +13,14 @@ from uuid import uuid4
 
 import pytest
 
-from app import agente as runner
-from app.agente import (
-    Action,
-    AgentDeps,
-    AgentPlan,
-    ConversationSession,
-    OpenAIAudioTranscriber,
-    OpenAILLMClient,
-    Operation,
-    _fallback,
-    _interpret,
-)
+from app.agente import orquestracao as runner
+from app.agente.audio import OpenAIAudioTranscriber
+from app.agente.fechamento import AgentDeps
+from app.agente.llm import OpenAILLMClient
+from app.agente.maquina import _fallback
+from app.agente.orquestracao import _interpret
+from app.agente.plano import Action, AgentPlan, Operation
+from app.agente.sessao import ConversationSession
 from app.configuracao import get_settings
 from app.dominio import CatalogSnapshot
 from app.dominio import ConversationState as S

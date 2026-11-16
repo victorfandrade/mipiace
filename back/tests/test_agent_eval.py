@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.agente import AgentPlan, run
+from app.agente.maquina import run
+from app.agente.plano import AgentPlan
 from tests.eval_cases import CASES, EvalCase
 from tests.test_agent_machine import build_deps, build_session
 

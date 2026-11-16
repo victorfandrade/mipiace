@@ -1275,7 +1275,7 @@ class InvalidStatusTransition(OrderError):
 # ---------------------------------------------------------------------------
 # Transições de status do PEDIDO (o Kanban)
 # ---------------------------------------------------------------------------
-# Nada a ver com o estado da CONVERSA (app/agent/states.py): aqui é o fluxo
+# Nada a ver com o estado da CONVERSA (app/agente/estados.py): aqui é o fluxo
 # físico do pedido dentro da loja.
 
 ORDER_TRANSITIONS: dict[OrderStatus, set[OrderStatus]] = {

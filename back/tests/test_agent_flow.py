@@ -14,15 +14,11 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from app import agente as runner
-from app.agente import (
-    AgentDeps,
-    ConsoleAdapter,
-    ConversationSession,
-    FakeLLMClient,
-    Fala,
-    InboundMessage,
-)
+from app.agente import orquestracao as runner
+from app.agente.canais import ConsoleAdapter, InboundMessage
+from app.agente.fechamento import AgentDeps
+from app.agente.llm import FakeLLMClient, Fala
+from app.agente.sessao import ConversationSession
 from app.configuracao import get_settings
 from app.dominio import (
     CatalogComplement,

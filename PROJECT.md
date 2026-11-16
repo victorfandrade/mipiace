@@ -75,7 +75,7 @@ para o cliente.
 ```
 
 Os nomes dentro do quadro (menos `api.py` e `textos.py`) são funções e
-classes de `back/app/agente.py`, que é um arquivo só, dividido em seções.
+classes do pacote `back/app/agente/`, um módulo por etapa (a lista está na §4).
 
 **A frase que governa o projeto inteiro:**
 
@@ -93,7 +93,7 @@ Tudo que parece estranho no código costuma ser consequência disso.
 ```
 back/                  o backend (Python, FastAPI)
   app/
-    agente.py          o agente de WhatsApp — o coração do produto
+    agente/            o agente de WhatsApp — o coração do produto (17 módulos)
     textos.py          TUDO que o cliente lê no WhatsApp
     api.py             as rotas HTTP que o painel consome
     esquemas.py        o contrato de dados entre backend e painel
@@ -118,7 +118,7 @@ supabase/              um .sql que a imagem do Postgres espera no boot
 
 Três convenções que ajudam a se achar:
 
-- **A seta aponta para um lado só.** `agente.py` e `api.py` chamam
+- **A seta aponta para um lado só.** `agente/` e `api.py` chamam
   `servicos.py`; `servicos.py` não chama nenhum dos dois. Abaixo de todos,
   `dominio.py` e `configuracao.py` não chamam ninguém.
 - **As rotas não tocam no SQLAlchemy.** Elas chamam `servicos.py` e são elas
@@ -132,11 +132,11 @@ Três convenções que ajudam a se achar:
 
 ## 4. Arquivo por arquivo
 
-### `back/app/` — nove arquivos
+### `back/app/` — oito arquivos e o pacote do agente
 
 | Arquivo | Linhas | O que tem dentro |
 |---|---|---|
-| `agente.py` | ~6.000 | O agente inteiro, em seções, na ordem das dependências: o plano que a LLM devolve, os estados e transições, o resolvedor que casa o texto do cliente com o cardápio, o FAQ, o ritmo de envio, o prompt, os clientes de LLM (real e falso), o WhatsApp, o agrupador de balões, a sessão, o fechamento com Pix, as operações, a máquina de um turno e a orquestração. Quem chama de fora usa só o fim: `handle_inbound`, `handle_outbound_echo`, `notify_payment_approved`. |
+| `agente/` | ~6.200 | O agente inteiro, em 17 módulos — a tabela logo abaixo. Quem chama de fora usa só o que o `__init__.py` exporta: `handle_inbound`, `handle_outbound_echo`, `notify_payment_approved`. |
 | `textos.py` | ~850 | Toda frase que o cliente lê. Funções puras: entra dado, sai texto. **É o arquivo que se abre para mudar o que o bot fala** — nenhuma lógica mora aqui. |
 | `api.py` | ~930 | As 39 rotas HTTP e as dependências delas. Sete routers com nome próprio (`rotas_produtos`, `rotas_pedidos`, `rotas_saude`…), que o `main.py` liga. |
 | `esquemas.py` | ~530 | Os schemas Pydantic de entrada e saída. **Os nomes dos campos aqui são as chaves do JSON** que o painel lê. Ficam separados das rotas porque os serviços também os montam. |
@@ -145,6 +145,36 @@ Três convenções que ajudam a se achar:
 | `dominio.py` | ~280 | Carrinho, cardápio e enums. Não importa nada do projeto — dá para usar num teste sem banco. A conta do pedido mora aqui, e é uma só. |
 | `configuracao.py` | ~285 | `Settings` (todo segredo vem do ambiente), o log e a checagem da chave de API. Os nomes dos campos viram as variáveis de ambiente. |
 | `main.py` | ~315 | Monta o FastAPI, o CORS, os cabeçalhos de segurança e o tratamento de erro; liga os sete routers. No fim, a conversa pelo terminal (`python -m app.main`). |
+
+### `back/app/agente/` — dezessete módulos
+
+Estão na ordem das dependências: cada módulo só importa dos que vêm antes dele
+na tabela. Para mexer numa função, abra o módulo dela — não é preciso ler o
+pacote inteiro.
+
+| Módulo | Linhas | O que tem dentro |
+|---|---|---|
+| `plano.py` | ~155 | `Action`, `Operation`, `AgentPlan`: tudo que a LLM pode devolver. |
+| `estados.py` | ~95 | Os estados da conversa, a tabela de transições e `advance`, a única porta de mudança de estado. |
+| `resolvedor.py` | ~275 | Casa a fala do cliente com o cardápio (`resolve_product`, `resolve_complement`). |
+| `faq.py` | ~295 | Responde preço, sabores, pagamento, taxa, prazo, horário e endereço com dado do catálogo ou da configuração. |
+| `ritmo.py` | ~100 | O tempo de "digitando..." e o teto de mensagens por minuto (`throttle`). |
+| `prompt.py` | ~430 | As instruções da LLM e o schema da ferramenta. **É o arquivo que se abre para mudar o que o modelo é instruído a fazer.** |
+| `llm.py` | ~580 | O contrato `LLMClient`, o cliente da OpenAI e o `FakeLLMClient` (sem rede, por palavras-chave). |
+| `canais.py` | ~410 | Trava de contatos, `InboundMessage`, `EvolutionAdapter` (WhatsApp de verdade) e `ConsoleAdapter` (memória). |
+| `audio.py` | ~165 | Baixa e transcreve a nota de voz. |
+| `agrupador.py` | ~150 | Junta os balões seguidos (`submit`) e mantém o cadeado por telefone. |
+| `sessao.py` | ~460 | `ConversationSession`, leitura e gravação da conversa, o log de mensagens. |
+| `fechamento.py` | ~265 | `AgentDeps`, endereço, forma de entrega e pagamento, e `place_order` — o único lugar que cria pedido e Pix. |
+| `itens.py` | ~640 | O `Turno`, em qual item cada operação mexe (`_target`), sabores, e as âncoras que exigem um sinal na fala do cliente. |
+| `humano.py` | ~130 | Entrar e sair do atendimento humano; cancelar a conversa junto com o pedido. |
+| `operacoes.py` | ~780 | `apply`: o que cada `Action` faz com o pedido. |
+| `maquina.py` | ~900 | `run`: um turno do começo ao fim, as travas de confirmação e a escada de "não entendi". |
+| `orquestracao.py` | ~435 | `handle_inbound` e os outros pontos de entrada; o lembrete de Pix pendente. |
+
+Os testes importam cada nome do módulo onde ele mora, e os `monkeypatch`
+apontam para o módulo que USA a função (quase sempre `orquestracao`) — trocar
+no `__init__` do pacote não tem efeito nenhum.
 
 ### `front/src/` — quatorze arquivos
 
@@ -175,9 +205,9 @@ token, descarta o que não é conversa individual e responde `200` na hora —
 webhook lento é reentregue, e reentrega vira pedido duplicado.
 
 **2. Espera o cliente parar de digitar.** Quem pede pelo WhatsApp escreve
-picado: "quero um pote" / "G" / "de pistache". o agrupador de balões (`submit`, no `agente.py`) segura por
-`WA_DEBOUNCE_SECONDS` e junta tudo num texto só. Um cadeado por telefone (na
-mesma seção) garante que o turno de UM cliente nunca rode duas vezes ao mesmo
+picado: "quero um pote" / "G" / "de pistache". o agrupador de balões (`submit`, em `agente/agrupador.py`) segura por
+`WA_DEBOUNCE_SECONDS` e junta tudo num texto só. Um cadeado por telefone (no
+mesmo módulo) garante que o turno de UM cliente nunca rode duas vezes ao mesmo
 tempo — sem isso, uma mensagem que chega enquanto o turno anterior ainda está
 salvando o estado dispararia um segundo `handle_inbound` sobre a mesma
 conversa, e um dos dois apagaria o que o outro escreveu.
@@ -218,7 +248,7 @@ bot não responder em 200 ms nem disparar três mensagens no mesmo segundo.
 | Risco | Como o sistema barra |
 |---|---|
 | **Corrigir criar item novo** (o cliente paga duas vezes) | `UPDATE_ITEM`/`REMOVE_ITEM`/`REPLACE_ITEM` são operações distintas de `ADD_ITEM`, e o executor as aplica no item existente. É o teste `trocar_sabor` no eval. |
-| **A IA inventar produto ou sabor** | o resolvedor do `agente.py` e `CatalogSnapshot.product_by_name()`: o que não casa com o catálogo é descartado, e o bot repergunta. |
+| **A IA inventar produto ou sabor** | `agente/resolvedor.py` e `CatalogSnapshot.product_by_name()`: o que não casa com o catálogo é descartado, e o bot repergunta. |
 | **A IA decidir preço** | Ela não vê preço nenhum na saída. A conta é `Cart` em `dominio.py`, sempre. |
 | **Cobrar sem confirmação** | O Pix só sai de `CONFIRMANDO_PEDIDO`, e só depois de o cliente ver o resumo. Resposta morna ("pode ser") faz o bot perguntar uma vez mais. |
 | **Sabor repetido no mesmo item** | `apply_flavors` recusa o id que já está lá. |
@@ -447,7 +477,7 @@ responde "o agente entende linguagem natural?".
   fica fora da execução padrão (`addopts = -m 'not eval'`).
 
 Falha no eval ao vivo **em geral não é bug de código, é o prompt**. O conserto
-costuma ser ajustar a descrição da ação na seção do prompt do `agente.py` e rodar de novo.
+costuma ser ajustar a descrição da ação em `agente/prompt.py` e rodar de novo.
 
 Uma nota sobre a suíte: os testes do executor escrevem o plano da IA à mão, de
 propósito — o que está sob teste ali é o executor. É por isso que os evals
@@ -460,8 +490,8 @@ existem separados.
 | O que você quer | Onde mexer |
 |---|---|
 | Uma resposta nova do bot | `textos.py` (só texto) |
-| Uma operação nova do pedido | `agente.py`: a `Action` no plano, a descrição dela no prompt, e o que ela faz nas operações — **e um caso em `tests/eval_cases.py`** |
-| Responder uma pergunta nova | a seção de FAQ do `agente.py` e o tópico em `QUESTION_TOPICS` |
+| Uma operação nova do pedido | em `agente/`: a `Action` em `plano.py`, a descrição dela em `prompt.py`, e o que ela faz em `operacoes.py` — **e um caso em `tests/eval_cases.py`** |
+| Responder uma pergunta nova | `agente/faq.py` e o tópico em `QUESTION_TOPICS` (`agente/plano.py`) |
 | Um campo novo no produto | `db/schema.sql` + migração, `banco.py`, `esquemas.py`, a seção de catálogo de `servicos.py` e a tela |
 | Uma configuração nova | `configuracao.py` **e** `back/.env.example` (há um teste que exige os dois) |
 | Uma tela nova | um `front/src/pagina-*.tsx`, usando `Page`/`PageTitle` de `comuns.tsx`, e a rota em `App.tsx` |

@@ -32,7 +32,9 @@ from importlib.util import find_spec
 
 import pytest
 
-from app.agente import Action, OpenAILLMClient, describe_situation
+from app.agente.llm import OpenAILLMClient
+from app.agente.maquina import describe_situation
+from app.agente.plano import Action
 from app.configuracao import get_settings
 from tests.eval_cases import CASES, EvalCase
 from tests.test_agent_machine import build_deps, build_session

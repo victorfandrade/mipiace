@@ -796,7 +796,7 @@ async def evolution_webhook(
                     await handle_outbound_echo(db, message, channel_name="whatsapp")
                     await db.commit()
             else:
-                # Mensagem de cliente espera os balões seguintes (inbox.py) e
+                # Mensagem de cliente espera os balões seguintes (agente/agrupador.py) e
                 # roda fora desta request: webhook que demora é reentregue.
                 await inbox.submit(message, process)
         except Exception:

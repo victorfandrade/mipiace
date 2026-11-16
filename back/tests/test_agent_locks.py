@@ -12,8 +12,9 @@ from uuid import uuid4
 
 import pytest
 
-from app import agente
-from app.agente import ConversationSession, _lock_for
+from app.agente import orquestracao as agente
+from app.agente.agrupador import _lock_for
+from app.agente.sessao import ConversationSession
 from app.dominio import ConversationState as S
 
 

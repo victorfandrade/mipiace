@@ -206,8 +206,8 @@ services:
   # `docker compose up`:
   #   EVOLUTION_WEBHOOK_ENABLED=true
   # O parser do evento "messages.upsert" está em
-  # a seção de WhatsApp em back/app/agente.py; a rota em
-  # back/app/api/routes/webhooks.py (POST /webhooks/evolution?token=...).
+  # back/app/agente/canais.py; a rota em
+  # back/app/api.py (POST /webhooks/evolution?token=...).
   # ---------------------------------------------------------------------------
   evolution-db:
     image: postgres:15-alpine

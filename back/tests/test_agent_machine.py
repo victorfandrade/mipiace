@@ -17,21 +17,11 @@ from uuid import UUID, uuid4
 import pytest
 
 from app import textos as r
-from app.agente import (
-    TRANSITIONS,
-    Action,
-    Address,
-    AgentDeps,
-    AgentPlan,
-    ConversationSession,
-    InvalidTransition,
-    Operation,
-    assert_transition,
-    can_transition,
-    fulfillment_of,
-    payment_method_of,
-    run,
-)
+from app.agente.estados import TRANSITIONS, InvalidTransition, assert_transition, can_transition
+from app.agente.fechamento import AgentDeps, fulfillment_of, payment_method_of
+from app.agente.maquina import run
+from app.agente.plano import Action, Address, AgentPlan, Operation
+from app.agente.sessao import ConversationSession
 from app.configuracao import get_settings
 from app.dominio import (
     CatalogComplement,
@@ -1402,7 +1392,7 @@ def test_resposta_morna_nunca_gera_pix(resposta: str) -> None:
     `_hedged` só olhava o começo da frase, então "acho que sim, pode ser" —
     duas respostas mornas emendadas — passava direto e emitia o Pix.
     """
-    from app.agente import _hedged  # noqa: PLC0415
+    from app.agente.maquina import _hedged  # noqa: PLC0415
 
     assert _hedged(resposta), f"{resposta!r} deveria ser tratada como morna"
 
@@ -1413,7 +1403,7 @@ def test_resposta_morna_nunca_gera_pix(resposta: str) -> None:
 )
 def test_sim_claro_continua_confirmando(resposta: str) -> None:
     """A trava não pode engolir a confirmação de verdade."""
-    from app.agente import _hedged  # noqa: PLC0415
+    from app.agente.maquina import _hedged  # noqa: PLC0415
 
     assert not _hedged(resposta), f"{resposta!r} é um sim claro"
 
@@ -1474,7 +1464,7 @@ def test_endereco_do_texto_ignora_enfeite_falado_antes_da_rua() -> None:
     "cara," virado em "Carena," — e a leitura antiga colava esse ruído na rua
     porque lia do início da frase até o número, não da palavra do logradouro.
     """
-    from app.agente import _endereco_do_texto  # noqa: PLC0415
+    from app.agente.maquina import _endereco_do_texto  # noqa: PLC0415
 
     endereco = _endereco_do_texto(
         "carena, avenida guapore, 4202, aqui no jardim clodoaldo"
@@ -1708,7 +1698,7 @@ async def test_pergunta_terminada_em_emoji_nao_ganha_segunda_pergunta_emendada()
 
 
 def test_termina_em_pergunta_ignora_emoji_depois_da_pontuacao() -> None:
-    from app.agente import _termina_em_pergunta
+    from app.agente.maquina import _termina_em_pergunta
 
     assert _termina_em_pergunta("Vai ser entrega ou retirada? 🛵🏠")
     assert not _termina_em_pergunta("Me diz os sabores. 😋")  # sem "?"
@@ -1978,7 +1968,7 @@ async def test_ancoragem_das_acoes_destrutivas() -> None:
     teste quebra — inclusive para uma ação destrutiva que venha a ser criada
     depois e entre na lista sem trava.
     """
-    from app.agente import _EXIGEM_FALA_DO_CLIENTE
+    from app.agente.itens import _EXIGEM_FALA_DO_CLIENTE
 
     inocente = "bom dia, tudo bem?"
     argumentos = {

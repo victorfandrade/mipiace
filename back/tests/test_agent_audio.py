@@ -15,14 +15,13 @@ from uuid import uuid4
 
 import pytest
 
-from app.agente import (
-    EvolutionAdapter,
+from app.agente.audio import (
     FakeAudioTranscriber,
-    InboundMessage,
     OpenAIAudioTranscriber,
     get_audio_transcriber,
     resolve_audio_message,
 )
+from app.agente.canais import EvolutionAdapter, InboundMessage
 from app.configuracao import get_settings
 
 
@@ -343,7 +342,7 @@ class _BancoDeAudio:
 
 @pytest.mark.asyncio
 async def test_handle_inbound_audio_sem_transcricao_nao_chama_a_ia(monkeypatch) -> None:
-    from app import agente
+    from app.agente import orquestracao as agente
 
     async def transcritor_indisponivel(message, *, adapter, transcriber):
         return message.model_copy(update={"text": ""})

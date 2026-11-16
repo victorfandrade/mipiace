@@ -15,7 +15,11 @@ from typing import Any
 
 import pytest
 
-from app.agente import Action, AgentPlan, InboundMessage, handle_inbound, human_on_the_line, run
+from app.agente.canais import InboundMessage
+from app.agente.humano import human_on_the_line
+from app.agente.maquina import run
+from app.agente.orquestracao import handle_inbound
+from app.agente.plano import Action, AgentPlan
 from app.configuracao import get_settings
 from app.dominio import ConversationState as S
 from tests.test_agent_machine import build_deps, build_session, op, plano
@@ -59,7 +63,7 @@ async def test_mensagem_reentregue_nao_roda_o_agente_de_novo() -> None:
 @pytest.mark.asyncio
 async def test_mensagem_sem_id_do_provedor_segue_o_fluxo() -> None:
     """Simulador e CLI não têm id; não podem ser confundidos com reentrega."""
-    from app.agente import already_seen
+    from app.agente.sessao import already_seen
 
     assert await already_seen(_JaVista(), None) is False
 

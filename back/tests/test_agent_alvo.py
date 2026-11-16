@@ -16,7 +16,8 @@ from decimal import Decimal
 
 import pytest
 
-from app.agente import Action, Operation, describe_situation, run
+from app.agente.maquina import describe_situation, run
+from app.agente.plano import Action, Operation
 from app.dominio import FulfillmentType
 from tests.test_agent_machine import build_deps, build_session, op, plano
 
