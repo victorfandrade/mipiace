@@ -13,7 +13,7 @@ from difflib import get_close_matches
 from typing import TYPE_CHECKING, Any
 
 from app import textos as r
-from app.agente.faq import answer
+from app.agente.faq import _pagamento, answer
 from app.agente.fechamento import (
     address_of,
     fulfillment_of,
@@ -28,7 +28,9 @@ from app.agente.itens import (
     CLOSING,
     LAST_OFFER,
     _apply_flavors,
+    _cancelamento_claro,
     _cancelamento_dito,
+    _cita_sabor_do_cardapio,
     _find_flavors,
     _find_product,
     _flavors_into,
@@ -42,6 +44,7 @@ from app.agente.itens import (
     pending_index,
 )
 from app.agente.plano import Action, Operation
+from app.agente.resolvedor import _tem
 from app.dominio import CartItem, CatalogProduct, FulfillmentType, PaymentMethod, normalize
 
 if TYPE_CHECKING:
@@ -152,10 +155,23 @@ async def apply(
         # para essa mesma resposta. Tratar os dois igual aqui evita que um
         # "sim" claro vire "não entendi"; a cobrança em si só acontece depois,
         # com o resumo de verdade na tela (`quer_confirmar`, em `run`).
-        session.slots[CLOSING] = True
+        if session.cart.is_empty:
+            # Não há o que fechar. Marcar "fechando" aqui fazia o bot perguntar
+            # "entrega ou retirada?" de um pedido que não existe.
+            turn.say(r.pedido_vazio())
+            turn.answered = True
+        else:
+            session.slots[CLOSING] = True
 
     elif action is Action.CANCEL_ORDER:
-        if mensagem and not _cancelamento_dito(mensagem):
+        # "esquece o morango" e "melhor não pôr nutella" falam de um SABOR: os
+        # sinais fracos de desistência só valem quando a fala não cita nada do
+        # cardápio. Com "cancela"/"não quero mais" na frase, vale sempre.
+        sem_sinal = not _cancelamento_dito(mensagem) or (
+            not _cancelamento_claro(mensagem)
+            and _cita_sabor_do_cardapio(deps.catalog, mensagem)
+        )
+        if mensagem and sem_sinal:
             # O modelo classificou como cancelamento algo que não tem uma
             # palavra de cancelamento na frase. Apagar o pedido por um palpite
             # é o estrago mais caro do sistema — pergunta, não executa.
@@ -169,25 +185,66 @@ async def apply(
         turn.finished = to_human(session)
 
     elif action is Action.ASK_CLARIFICATION:
-        turn.say(op.clarification or r.pedir_para_repetir())
+        turn.say(_esclarecimento_seguro(op.clarification) or r.pedir_para_repetir())
         turn.answered = True
 
     # CONFIRM_ORDER e NO_ACTION são tratados em `run`: um mexe em dinheiro, o
     # outro é a ausência de operação.
 
 
+#: O que uma pergunta de esclarecimento não pode conter. `clarification` é o
+#: ÚNICO texto escrito pelo modelo que chega ao WhatsApp — todo o resto sai de
+#: `textos.py`. Uma pergunta ("qual tamanho?") não precisa de preço, promessa
+#: nem link; se trouxer, é o modelo decidindo dinheiro ou repetindo o que o
+#: cliente mandou ele dizer, e aí vale a pergunta padrão.
+_PROIBIDO_NO_ESCLARECIMENTO = (
+    "r$", "%", "http", "www.", "gratis", "gratuit", "desconto", "promo",
+    "cortesia", "brinde", "de graca", "reais", "pix",
+)
+_RE_VALOR = re.compile(r"\d+[.,]\d{2}\b")
+_ESCLARECIMENTO_MAX = 160
+
+
+def _esclarecimento_seguro(texto: str | None) -> str | None:
+    """A pergunta do modelo, se for só uma pergunta; senão None."""
+    limpo = " ".join((texto or "").split())
+    if not limpo:
+        return None
+    normalizado = normalize(limpo)
+    if (
+        len(limpo) > _ESCLARECIMENTO_MAX
+        or _RE_VALOR.search(normalizado)
+        or any(marca in normalizado for marca in _PROIBIDO_NO_ESCLARECIMENTO)
+    ):
+        logger.info("clarification descartada (não é só uma pergunta): %r", limpo[:200])
+        return None
+    return limpo
+
+
 #: Palavras que indicam entrega/retirada de verdade. Não são para ENTENDER a
 #: fala do cliente — isso continua sendo trabalho da IA — só para confirmar
 #: que ela tem alguma base antes de fixar um dado com peso financeiro
 #: (a taxa de R$5) que o catálogo não tem como contradizer.
+#
+#: "manda", "leva", "traz", "passo" e "pegar" NÃO entram soltos: "manda o pix",
+#: "vou levar um G" e "passo o cartão" não dizem como o cliente quer receber, e
+#: validavam o palpite do modelo — a taxa de entrega grudava num pedido que
+#: podia ser retirada. Entram só acompanhados do lugar ("manda aqui").
 _SINAIS_ENTREGA = (
-    "entrega", "entregar", "entregam", "manda", "mandar", "leva", "levar",
-    "traz", "trazer", "delivery", "em casa", "minha casa",
+    "entrega", "entregas", "entregar", "entregam", "entregue", "delivery",
+    "em casa", "minha casa", "meu endereco", "no endereco",
+    "manda aqui", "manda pra ca", "manda pra minha", "manda pro meu", "manda la em",
+    "mandar aqui", "mandar pra ca", "leva aqui", "leva pra minha", "leva pra ca",
+    "traz aqui", "traz pra ca", "traz pra minha", "trazer aqui",
 )
 _SINAIS_RETIRADA = (
-    "retirada", "retirar", "retiro", "busco", "buscar", "pegar", "passo",
-    "vou ai", "vou aí", "na loja", "no local",
+    "retirada", "retirar", "retiro", "busco", "buscar",
+    "vou pegar", "pego ai", "pegar ai", "pra pegar", "pegar na", "pegar la",
+    "passo ai", "passo la", "passo na", "passar ai", "passar la", "passar na",
+    "vou ai", "na loja", "no local", "no balcao",
 )
+#: Perguntar o preço da entrega não é escolher entrega.
+_PERGUNTA_DA_TAXA = ("quanto", "taxa", "frete")
 
 
 def _fulfillment_dito(escolha: str, mensagem: str) -> bool:
@@ -200,8 +257,9 @@ def _fulfillment_dito(escolha: str, mensagem: str) -> bool:
     num pedido que talvez fosse retirada.
     """
     limpo = normalize(mensagem)
-    sinais = _SINAIS_ENTREGA if escolha == "entrega" else _SINAIS_RETIRADA
-    return any(sinal in limpo for sinal in sinais)
+    if escolha == "entrega":
+        return _tem(limpo, _SINAIS_ENTREGA) and not _tem(limpo, _PERGUNTA_DA_TAXA)
+    return _tem(limpo, _SINAIS_RETIRADA)
 
 
 def _set_fulfillment(
@@ -247,7 +305,20 @@ def _payment_method_dito(escolha: str, mensagem: str) -> bool:
     """
     limpo = normalize(mensagem)
     sinais = _SINAIS_CARTAO if escolha == "cartao" else _SINAIS_DINHEIRO
-    return any(sinal in limpo for sinal in sinais)
+    return _tem(limpo, sinais)
+
+
+def _so_pergunta_se_aceita(mensagem: str) -> bool:
+    """"vocês aceitam cartão?" é pergunta; "vou pagar no cartão" é decisão.
+
+    A palavra "cartão" está nas duas, então a âncora sozinha não distingue —
+    e o modelo às vezes devolve a decisão para a pergunta, tirando o Pix de um
+    cliente que só quis saber.
+    """
+    limpo = normalize(mensagem)
+    return _tem(limpo, ("aceita", "aceitam", "aceitar", "aceitamos")) and not _tem(
+        limpo, ("pagar", "pago", "pagando")
+    )
 
 
 def _set_payment_method(
@@ -263,6 +334,11 @@ def _set_payment_method(
     elif escolha == "dinheiro":
         method = PaymentMethod.DINHEIRO
     else:
+        return
+    if mensagem and _so_pergunta_se_aceita(mensagem):
+        logger.info("payment_method=%s descartado: %r é pergunta", escolha, mensagem)
+        turn.say(_pagamento())
+        turn.answered = True
         return
     if mensagem and not _payment_method_dito(escolha, mensagem):
         logger.info(
@@ -343,6 +419,11 @@ def _merge_address(
     turn.changed = True
 
 
+#: Palavras de nome de sabor que aparecem em qualquer frase ("Doce DE leite",
+#: "Iogurte COM amarena"): não provam que o cliente citou o sabor.
+_PALAVRAS_DE_LIGACAO = frozenset({"com", "sem", "dos", "das", "para", "por"})
+
+
 def _duplicates_complete_item(
     session: ConversationSession, product: CatalogProduct, flavor_names: Sequence[str]
 ) -> bool:
@@ -357,11 +438,28 @@ def _duplicates_complete_item(
 def _mentioned_in_message(
     product: CatalogProduct, flavor_names: Sequence[str], mensagem: str
 ) -> bool:
+    """O cliente citou este produto ou algum destes sabores nesta mensagem?
+
+    Mais estrito que `_disse_isso`, de propósito: lá a semelhança frouxa
+    perdoa erro de digitação num endereço; aqui ela fazia "pode fechar" contar
+    como citação de "Pote" ("pode" e "pote" têm 75% de semelhança), a trava
+    contra item reemitido não segurava e o pedido saía em dobro.
+    """
     if not mensagem:
         return False
-    if _disse_isso(product.name, mensagem):
-        return True
-    return any(_disse_isso(nome, mensagem) for nome in flavor_names)
+    palavras = [p for p in re.split(r"[^a-z0-9]+", normalize(mensagem)) if p]
+
+    def citada(palavra: str) -> bool:
+        if palavra in palavras:
+            return True
+        # Erro de digitação só em palavra comprida, e com semelhança alta.
+        return len(palavra) >= 5 and bool(get_close_matches(palavra, palavras, n=1, cutoff=0.85))
+
+    def nome_citado(nome: str) -> bool:
+        partes = [p for p in re.split(r"[^a-z0-9]+", normalize(nome)) if len(p) >= 3]
+        return any(citada(p) for p in partes if p not in _PALAVRAS_DE_LIGACAO)
+
+    return nome_citado(product.name) or any(nome_citado(nome) for nome in flavor_names)
 
 
 def _op_add_item(
@@ -420,6 +518,7 @@ def _op_add_item(
             "add_item ignorado: %s %s já está completo no carrinho e não foi citado em %r",
             product.name, op.add_flavors, mensagem,
         )
+        turn.ruido = True
         return
 
     item = _new_item(session, product, op.quantity or 1)
@@ -569,9 +668,14 @@ def _op_remove_item(
     # é um pedido para apagar nada: "bom dia" com um remove_item do modelo
     # esvaziava o carrinho. Com `item_index` ou `product_name` o modelo
     # apontou para algo concreto, e aí a remoção segue normalmente.
-    sem_alvo = op.item_index is None and not op.product_name and not op.remove_flavors
+    #
+    # Vale também quando a operação só cita SABORES: "quero os dois de
+    # pistache" voltava como remove_item com remove_flavors=["Pistache"], e o
+    # sabor que o cliente acabou de PEDIR era tirado do pote.
+    sem_alvo = op.item_index is None and not op.product_name
     if sem_alvo and mensagem and not _remocao_dita(mensagem):
         logger.info("remove_item descartado, sem sinal em %r", mensagem)
+        turn.ruido = True
         return
 
     # Número que não existe mais no carrinho (sobra de um turno anterior — o
@@ -591,6 +695,7 @@ def _op_remove_item(
             "remove_item descartado: item_index=%s não existe e sem sinal em %r",
             op.item_index, mensagem,
         )
+        turn.ruido = True
         return
 
     index = _target(deps, session, op, mensagem, turn=turn)

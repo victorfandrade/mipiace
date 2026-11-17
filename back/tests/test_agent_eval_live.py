@@ -1,53 +1,74 @@
-"""Eval ao vivo: o modelo real entende mesmo o que o cliente disse?
+"""Eval ao vivo: o modelo real produz o pedido certo?
 
-    pytest -m eval
+    cd back && FAKE_MODE=false pytest -m eval
 
 Fica **fora da execução padrão** (`addopts = -m 'not eval'` no pyproject):
 chama a OpenAI, gasta token e depende de rede. Precisa de `OPENAI_API_KEY` e de
 `FAKE_MODE=false`; sem isso os casos são pulados com o motivo explícito.
 
-É este arquivo que cobre `prompts.py` e `llm_openai.py`, que antes não tinham
-uma linha de teste — e é a única forma honesta de responder se o agente
-generaliza. Os testes do executor provam que `UPDATE_ITEM` edita o item certo;
-só este prova que **"troca o morango por chocolate" vira um UPDATE_ITEM**.
+É o único teste que cobre `agente/prompt.py` e o `OpenAILLMClient`.
 
 O que ele mede
 --------------
-Para cada caso de `eval_cases.py`: manda a mensagem com a situação real do
-pedido e confere que a ação principal que voltou está entre as aceitas. Não
-compara o plano inteiro campo a campo de propósito — o modelo tem liberdade
-legítima de expressar a mesma intenção de mais de um jeito, e reprovar isso
-mediria conformidade, não entendimento. O que o código não pode tolerar
-(produto inventado, sabor repetido, cobrança sem confirmação) já é barrado pelo
-executor e tem teste próprio.
+Cada caso de `eval_cases.py` é uma conversa. Todo turno dela vai para o modelo
+com a situação do pedido e o histórico — exatamente o que produção manda — e o
+plano que volta é aplicado pelo executor de verdade. O veredito é o RESULTADO:
+o pedido ficou como o cliente quis? cobrou só quando devia? citou algo que não
+existe no cardápio? (as três réguas estão em `eval_harness.julgar`).
+
+Não compara o plano campo a campo de propósito: o modelo tem liberdade
+legítima de expressar a mesma intenção de mais de um jeito.
+
+Modelo de linguagem não é determinístico
+----------------------------------------
+Um caso que passa uma vez pode falhar na seguinte. Para medir isso:
+
+    EVAL_REPETICOES=5 pytest -m eval          # cada caso roda 5 vezes
+    EVAL_MINIMO=0.8  ...                      # aprova com 80% de acerto (padrão: 1.0)
+    EVAL_CASOS=real_,confirmar pytest -m eval # só os casos cujo id contém um dos trechos
+
+No fim sai um resumo e o arquivo `back/.eval/ultimo.json` (modelo, acerto por
+caso, tokens). Guarde-o ao trocar de modelo ou mexer no prompt: é a única
+forma de saber se a mudança melhorou ou piorou.
 
 Falha aqui não é necessariamente bug de código: costuma ser o prompt. O jeito
-de consertar é mexer em `prompts.py` e rodar de novo — e é exatamente por isso
-que a lista de casos vive separada dos dois testes que a leem.
+de consertar é mexer em `agente/prompt.py` e rodar de novo. Se o modelo insiste
+num plano errado que causa dano, o plano vira uma `armadilha` do caso e a
+trava vai para o executor — onde ela vale sempre, não só quando o modelo acerta.
 """
 
 from __future__ import annotations
 
+import json
+import os
+from collections.abc import Iterator
+from datetime import datetime, timezone
 from importlib.util import find_spec
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from app.agente.llm import OpenAILLMClient
-from app.agente.maquina import describe_situation
-from app.agente.plano import Action
 from app.configuracao import get_settings
-from tests.eval_cases import CASES, EvalCase
-from tests.test_agent_machine import build_deps, build_session
+from tests.eval_cases import CASES
+from tests.eval_harness import EvalCase, Reprovado, julgar, pelo_modelo, rodar
 
 pytestmark = pytest.mark.eval
+
+REPETICOES = max(1, int(os.environ.get("EVAL_REPETICOES", "1")))
+MINIMO = float(os.environ.get("EVAL_MINIMO", "1.0"))
+_FILTRO = [t.strip() for t in os.environ.get("EVAL_CASOS", "").split(",") if t.strip()]
+SELECIONADOS = [c for c in CASES if not _FILTRO or any(t in c.id for t in _FILTRO)]
+RELATORIO = Path(__file__).resolve().parents[1] / ".eval" / "ultimo.json"
+
+_resultados: dict[str, dict[str, Any]] = {}
 
 
 def _motivo_para_pular() -> str | None:
     """Lê as `Settings`, e não `os.environ`: a chave costuma vir do `.env`."""
     settings = get_settings()
     if find_spec("openai") is None:
-        # O SDK é importado tarde e a falha vira "plano vazio" lá dentro, o que
-        # apareceria aqui como 19 casos reprovados em vez de "faltou instalar".
         return "SDK da OpenAI ausente (pip install openai)"
     if not settings.openai_api_key:
         return "OPENAI_API_KEY não configurada (.env ou ambiente)"
@@ -56,64 +77,64 @@ def _motivo_para_pular() -> str | None:
     return None
 
 
+@pytest.fixture(scope="module", autouse=True)
+def _relatorio() -> Iterator[None]:
+    yield
+    if not _resultados:
+        return
+    total = sum(r["tentativas"] for r in _resultados.values())
+    certos = sum(r["acertos"] for r in _resultados.values())
+    dados = {
+        "quando": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "modelo": get_settings().openai_model,
+        "repeticoes": REPETICOES,
+        "acerto_geral": round(certos / total, 4) if total else None,
+        "tokens_entrada": sum(r["tokens_entrada"] for r in _resultados.values()),
+        "tokens_saida": sum(r["tokens_saida"] for r in _resultados.values()),
+        "casos": _resultados,
+    }
+    RELATORIO.parent.mkdir(exist_ok=True)
+    RELATORIO.write_text(json.dumps(dados, ensure_ascii=False, indent=2), encoding="utf-8")
+    falhos = sorted(i for i, r in _resultados.items() if r["acertos"] < r["tentativas"])
+    print(
+        f"\n\nEVAL {dados['modelo']}: {certos}/{total} "
+        f"({dados['acerto_geral']:.0%}) — relatório em {RELATORIO}"
+    )
+    if falhos:
+        print("casos com falha: " + ", ".join(falhos))
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("caso", CASES, ids=lambda c: c.id)
-async def test_o_modelo_entende_a_fala_do_cliente(caso: EvalCase) -> None:
+@pytest.mark.parametrize("caso", SELECIONADOS, ids=lambda c: c.id)
+async def test_o_modelo_produz_o_pedido_certo(caso: EvalCase) -> None:
     motivo = _motivo_para_pular()
     if motivo:
         pytest.skip(motivo)
 
-    deps = build_deps()
-    session = build_session()
-    if caso.preparar is not None:
-        await caso.preparar(deps, session)
-
-    plan = await OpenAILLMClient().interpret(
-        catalog=deps.catalog,
-        history=[],
-        message=caso.mensagem,
-        # A mesma situação que o agente monta em produção: é ela que resolve
-        # "esse mesmo", "o primeiro" e "isso" sem o cliente repetir nada.
-        situation=describe_situation(deps, session),
+    interpretar = pelo_modelo(OpenAILLMClient())
+    registro = _resultados.setdefault(
+        caso.id,
+        {"tentativas": 0, "acertos": 0, "tokens_entrada": 0, "tokens_saida": 0, "falhas": []},
     )
+    for _ in range(REPETICOES):
+        registro["tentativas"] += 1
+        contexto = await rodar(caso, interpretar)
+        uso = contexto.plano.usage or {}
+        registro["tokens_entrada"] += int(uso.get("input_tokens") or 0)
+        registro["tokens_saida"] += int(uso.get("output_tokens") or 0)
+        if contexto.plano.llm_unavailable:
+            # Falha de infraestrutura não é falha de entendimento: interrompe com o
+            # motivo certo em vez de aparecer como dezenas de casos reprovados.
+            pytest.fail(f"{caso.id}: a chamada à OpenAI falhou (rede, chave ou limite)")
+        try:
+            julgar(caso, contexto, medir_o_plano=True)
+        except Reprovado as erro:
+            registro["falhas"].append(str(erro))
+        else:
+            registro["acertos"] += 1
 
-    assert plan.operations, (
-        f"{caso.id}: o modelo não devolveu operação nenhuma para "
-        f"{caso.mensagem!r} — provável falha de tool call"
+    taxa = registro["acertos"] / registro["tentativas"]
+    assert taxa >= MINIMO, (
+        f"{caso.id}: {registro['acertos']}/{registro['tentativas']} "
+        f"(mínimo {MINIMO:.0%})\n\n" + "\n\n".join(registro["falhas"][:3])
     )
-
-    voltaram = set(plan.actions)
-    aceitas = caso.acoes_aceitas()
-    assert voltaram & aceitas, (
-        f"{caso.id}: esperava {sorted(a.value for a in aceitas)}, "
-        f"veio {sorted(a.value for a in voltaram)}.\n"
-        f"  mensagem: {caso.mensagem!r}\n"
-        f"  por que importa: {caso.porque}"
-    )
-
-
-@pytest.mark.asyncio
-async def test_o_modelo_nao_inventa_produto() -> None:
-    """Grounding: o que ele nomeia tem de existir no cardápio.
-
-    Vale para todos os casos de uma vez porque é uma invariante, não um
-    comportamento — não há fala do cliente que justifique um produto inventado.
-    """
-    motivo = _motivo_para_pular()
-    if motivo:
-        pytest.skip(motivo)
-
-    deps = build_deps()
-    session = build_session()
-    plan = await OpenAILLMClient().interpret(
-        catalog=deps.catalog,
-        history=[],
-        message="me vê um pote gigante de flocos com granulado",
-        situation=describe_situation(deps, session),
-    )
-
-    for operation in plan.operations:
-        if operation.action is Action.ADD_ITEM and operation.product_name:
-            assert deps.catalog.product_by_name(operation.product_name) is not None, (
-                f"produto inventado: {operation.product_name!r}"
-            )

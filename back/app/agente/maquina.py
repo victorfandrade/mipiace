@@ -37,6 +37,7 @@ from app.agente.itens import (
 )
 from app.agente.operacoes import apply, menu, pending_order_status
 from app.agente.plano import Action, Address, Operation
+from app.agente.resolvedor import _tem
 from app.dominio import CartItem, FulfillmentType, normalize
 from app.dominio import ConversationState as S
 
@@ -272,6 +273,29 @@ def _hedged(text: str) -> bool:
         if pedaco
         for m in _MORNAS
     )
+
+
+#: O que o cliente diz quando o resumo NÃO está certo, ou quando ele ainda
+#: não decidiu. Mesma função de `_MORNAS`: não é para entender a fala, é para
+#: o sistema se recusar a cobrar quando ela aponta para o lado contrário.
+_NEGAM = (
+    "nao", "errado", "errada", "erro", "espera", "espere", "calma", "pera",
+    "perai", "mudar", "muda", "trocar", "troca", "tira", "tirar", "falta", "faltou",
+)
+
+
+def _nega_ou_duvida(text: str) -> bool:
+    """A resposta ao resumo final é uma negação, uma espera ou uma pergunta?
+
+    `_hedged` barrava só a resposta morna. "não tá certo", "espera" e "aceita
+    cartão?" passavam: se o modelo classificasse qualquer uma como confirmação
+    — e ele já fez isso com uma reclamação, que virou um Pix de R$ 165 —, a
+    cobrança saía.
+
+    Errar para este lado custa uma pergunta a mais ("não precisa mudar nada,
+    pode mandar" também cai aqui). Errar para o outro é cobrar quem disse não.
+    """
+    return _tem(normalize(text), _NEGAM) or _termina_em_pergunta(text)
 
 
 #: Um "?" seguido só de espaço/emoji até o fim — não de mais texto.
@@ -639,6 +663,17 @@ async def run(
         and (plan.has(Action.CONFIRM_ORDER) or plan.has(Action.CLOSE_ORDER))
         and not any(action in _ADIAM_A_COBRANCA for action in plan.actions)
     )
+    if quer_confirmar and _nega_ou_duvida(text):
+        # Não é um sim. A confirmação sai do plano; o que mais houver nele
+        # (uma pergunta, por exemplo) segue e é respondido normalmente.
+        logger.info("confirmação descartada: %r nega, espera ou pergunta", text)
+        plan.operations = [
+            op for op in plan.operations
+            if op.action not in (Action.CONFIRM_ORDER, Action.CLOSE_ORDER)
+        ]
+        quer_confirmar = False
+        if not plan.operations:
+            return [r.nao_fechei_ainda()]
     if quer_confirmar:
         if _hedged(text):
             # "pode ser", "acho que sim": o modelo classifica isso como
@@ -800,7 +835,7 @@ async def _next_step(
     #    lista toda de novo a cada "oi" mais tarde é spam. Com um Pix já
     #    emitido e ainda pendente, fala do pedido em aberto em vez de
     #    qualquer uma das duas coisas.
-    if plan.has(Action.NO_ACTION) and session.cart.is_empty:
+    if (plan.has(Action.NO_ACTION) or turn.ruido) and session.cart.is_empty:
         session.fail_count = 0
         if session.active_order_id is not None:
             return turn.notes + [await pending_order_status(deps, session)]
@@ -813,7 +848,7 @@ async def _next_step(
     # "não entendi" nenhum, é o cliente só conversando. Sem este passo isso
     # caía no fallback de reparo progressivo (gastando uma tentativa da
     # escada) por uma mensagem que o sistema já entendeu perfeitamente.
-    if plan.has(Action.NO_ACTION) and not session.cart.is_empty:
+    if (plan.has(Action.NO_ACTION) or turn.ruido) and not session.cart.is_empty:
         session.fail_count = 0
         retomada = _resume_prompt(deps, session)
         return turn.notes + [r.ainda_por_aqui()] + ([retomada] if retomada else [])

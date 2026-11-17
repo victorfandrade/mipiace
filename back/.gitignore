@@ -12,3 +12,6 @@ venv/
 .ruff_cache/
 .mypy_cache/
 *.egg-info/
+
+# Relatório do eval ao vivo (pytest -m eval)
+.eval/

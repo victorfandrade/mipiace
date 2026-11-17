@@ -7,6 +7,7 @@ uma ação destrutiva.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -81,6 +82,11 @@ class Turno:
     )
     #: `_sabores_sem_dono` achou sabor dito sem item certo — ver `_next_step`.
     sabor_a_esclarecer: bool = False
+    #: Uma trava descartou uma operação que o modelo inventou para uma fala que
+    #: não pedia nada ("obrigado" voltando como add_item do que já estava no
+    #: carrinho). O sistema ENTENDEU a fala — só não havia o que fazer. Sem
+    #: isto o turno caía no "não peguei essa" e gastava um degrau da escada.
+    ruido: bool = False
 
     def say(self, *texts: str) -> None:
         """Acrescenta falas, sem repetir a mesma no mesmo turno.
@@ -481,12 +487,35 @@ def _sabores_ditos(group: CatalogGroup, mensagem: str) -> list[Any]:
     limpo = normalize(mensagem)
     if not limpo or any(marca in limpo for marca in _EXCLUINDO):
         return []
+    # Do nome mais longo para o mais curto, e cada trecho da frase só conta
+    # uma vez. O cardápio tem "Pistache" e "Pistache sem açúcar", "Caramelo
+    # salgado" e "Castanha do Brasil com caramelo salgado": procurando cada
+    # nome solto, quem pedia "pistache sem açúcar e morango" recebia os DOIS
+    # pistaches e o morango era recusado por falta de espaço — um cliente que
+    # pede sem açúcar levando o sabor com açúcar.
+    ocupados: list[tuple[int, int]] = []
     achados = []
-    for complemento in group.complements:
-        posicao = limpo.find(normalize(complemento.name))
-        if posicao >= 0:
-            achados.append((posicao, complemento))
+    por_tamanho = sorted(group.complements, key=lambda c: len(normalize(c.name)), reverse=True)
+    for complemento in por_tamanho:
+        nome = normalize(complemento.name)
+        if not nome:
+            continue
+        # Palavra inteira (com plural simples): "coco" não casa em "cocoricó".
+        for achado in re.finditer(rf"(?<!\w){re.escape(nome)}s?(?!\w)", limpo):
+            inicio, fim = achado.span()
+            if any(inicio < b and a < fim for a, b in ocupados):
+                continue
+            ocupados.append((inicio, fim))
+            achados.append((inicio, complemento))
+            break
     return [c for _, c in sorted(achados, key=lambda par: par[0])]
+
+
+def _cita_sabor_do_cardapio(catalog: CatalogSnapshot, mensagem: str) -> bool:
+    """A fala cita algum sabor que existe no cardápio?"""
+    return any(
+        _sabores_ditos(group, mensagem) for product in catalog.products for group in product.groups
+    )
 
 
 def _flavors_into(
@@ -516,9 +545,12 @@ def _flavors_into(
     # `Turno.varios_itens_no_plano`), e usá-los aqui mistura os pedidos.
     if achados and mensagem and not turn.varios_itens_no_plano:
         removendo = {normalize(n) for n in op.remove_flavors}
+        # Só os DISPONÍVEIS: `_find_flavors` acabou de recusar o esgotado (e de
+        # avisar o cliente), e esta varredura o punha de volta no pote — o bot
+        # dizia "Maracujá acabou hoje" e vendia Maracujá na mesma resposta.
         pelo_texto = [
             c for c in _sabores_ditos(group, mensagem)
-            if normalize(c.name) not in removendo
+            if c.is_available and normalize(c.name) not in removendo
         ]
         if len(pelo_texto) > len(achados):
             achados = pelo_texto

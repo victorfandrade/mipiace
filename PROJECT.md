@@ -250,7 +250,7 @@ bot não responder em 200 ms nem disparar três mensagens no mesmo segundo.
 | **Corrigir criar item novo** (o cliente paga duas vezes) | `UPDATE_ITEM`/`REMOVE_ITEM`/`REPLACE_ITEM` são operações distintas de `ADD_ITEM`, e o executor as aplica no item existente. É o teste `trocar_sabor` no eval. |
 | **A IA inventar produto ou sabor** | `agente/resolvedor.py` e `CatalogSnapshot.product_by_name()`: o que não casa com o catálogo é descartado, e o bot repergunta. |
 | **A IA decidir preço** | Ela não vê preço nenhum na saída. A conta é `Cart` em `dominio.py`, sempre. |
-| **Cobrar sem confirmação** | O Pix só sai de `CONFIRMANDO_PEDIDO`, e só depois de o cliente ver o resumo. Resposta morna ("pode ser") faz o bot perguntar uma vez mais. |
+| **Cobrar sem confirmação** | O Pix só sai de `CONFIRMANDO_PEDIDO`, e só depois de o cliente ver o resumo. Resposta morna ("pode ser"), negação ("não tá certo"), espera e pergunta não cobram: o bot diz que não fechou e pergunta de novo. |
 | **Sabor repetido no mesmo item** | `apply_flavors` recusa o id que já está lá. |
 | **Pergunta derrubar o pedido** | `ANSWER_QUESTION` não mexe no carrinho; no fim do turno o bot devolve o cliente ao ponto em que estava. |
 | **Mensagem entregue duas vezes** | Índice único em `conversation_messages.provider_message_id`. |
@@ -460,24 +460,44 @@ npm run build
 ```
 
 **Os evals do agente** merecem parágrafo próprio, porque são a parte que
-responde "o agente entende linguagem natural?".
+responde "o agente entende linguagem natural — e o pedido sai certo?".
 
-- `tests/eval_cases.py` — a lista de casos: a fala do cliente, o que a IA
-  deveria entender, o que tem de acontecer com o pedido.
-- `tests/test_agent_eval.py` — roda **sempre**, offline, sem gastar token.
-  Alimenta o executor com o plano esperado e confere o efeito.
-- `tests/test_agent_eval_live.py` — roda **sob demanda**:
+Cada caso é uma conversa com o resultado que ela tem de produzir. São três
+arquivos:
 
-  ```bash
-  cd back && FAKE_MODE=false pytest -m eval
-  ```
+- `tests/eval_cases.py` — os casos: o que o cliente digita, o plano que a IA
+  deveria devolver, e o que tem de ser verdade sobre o pedido no fim.
+- `tests/eval_harness.py` — o juiz. Roda a conversa pelo executor de verdade
+  e julga o **resultado**: o pedido ficou como o cliente quis? cobrou só quando
+  o caso diz que devia? o plano citou produto ou sabor que não existe? Tem dois
+  cardápios: um pequeno de teste e o **real**, lido de `db/seed.sql`.
+- `tests/test_agent_eval.py` e `test_agent_eval_live.py` — quem executa.
 
-  Manda as mesmas falas para a OpenAI de verdade e confere o que ela entendeu.
-  É o único teste que cobre o prompt e o `OpenAILLMClient`. Gasta token, então
-  fica fora da execução padrão (`addopts = -m 'not eval'`).
+A mesma lista roda de três jeitos, sempre com o mesmo juiz:
 
-Falha no eval ao vivo **em geral não é bug de código, é o prompt**. O conserto
-costuma ser ajustar a descrição da ação em `agente/prompt.py` e rodar de novo.
+| Modo | Quando | O que prova |
+|---|---|---|
+| **referência** | sempre, offline | o plano que o modelo DEVERIA devolver produz o pedido certo |
+| **armadilhas** | sempre, offline | um plano ERRADO que o modelo já devolveu não muda o resultado — as travas do executor seguram |
+| **ao vivo** | sob demanda | o modelo de verdade produz o pedido certo. É o único que mede o prompt |
+
+```bash
+cd back && FAKE_MODE=false pytest -m eval          # todos os casos, uma vez
+EVAL_REPETICOES=5 EVAL_MINIMO=0.8 pytest -m eval   # 5 vezes cada, aprova com 80%
+EVAL_CASOS=real_,confirmar pytest -m eval          # só os ids que contêm esses trechos
+```
+
+O ao vivo gasta token e por isso fica fora da execução padrão
+(`addopts = -m 'not eval'`). No fim ele grava `back/.eval/ultimo.json` com o
+modelo, o acerto por caso e os tokens: **rode e guarde o resultado antes e
+depois de trocar de modelo ou mexer no prompt** — é a única forma de saber se a
+mudança melhorou ou piorou.
+
+Falha no eval ao vivo **em geral não é bug de código, é o prompt**: o conserto
+costuma ser ajustar `agente/prompt.py` e rodar de novo. Mas se o modelo insiste
+num plano errado que causa dano (cobra, apaga, inventa), não dependa do prompt:
+o plano vira uma `armadilha` do caso e a trava vai para o executor, onde vale
+sempre. As tabelas de frases dessas travas estão em `tests/test_agent_travas.py`.
 
 Uma nota sobre a suíte: os testes do executor escrevem o plano da IA à mão, de
 propósito — o que está sob teste ali é o executor. É por isso que os evals

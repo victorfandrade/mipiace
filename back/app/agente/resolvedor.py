@@ -105,6 +105,9 @@ _MEDIDAS = (
 def _clean(query: str) -> str:
     """Normaliza e remove ruído de pedido ("quero um...") do texto."""
     norm = normalize(query)
+    # Pontuação solta não identifica nada: "um G de , e" (o que sobra de "um G
+    # de morango, coco e brownie" sem os sabores) tem de virar "g", não "g ,".
+    norm = re.sub(r"[,.;!?]+", " ", norm)
     for escrito, medida in _MEDIDAS:
         norm = norm.replace(escrito, medida)
     tokens = [t for t in norm.replace("/", " ").split() if t]
@@ -141,6 +144,10 @@ def _match_names(query: str, items: Sequence[T]) -> list[T]:
     cleaned = _clean(query)
     if not cleaned:
         return []
+    # Um número solto é QUANTIDADE, não produto. O nome "COMBO 2 G 1000ml" tem
+    # um "2" dentro, e "quero 2" resolvia para o combo de R$ 90.
+    if cleaned.isdigit() and len(cleaned) <= 2:
+        return []
 
     # Complemento não tem descrição; produto tem (às vezes vazia).
     pairs = [
@@ -155,6 +162,11 @@ def _match_names(query: str, items: Sequence[T]) -> list[T]:
 
     # 2) o cliente respondeu só o tamanho: "g", "gg", "500ml".
     by_term = [item for item, name, _ in pairs if cleaned in _terms(name)]
+    if len(by_term) > 1:
+        # Mais de um nome tem esse pedaço: ganha aquele em que ele é a PRIMEIRA
+        # palavra. "g" é o "G 500ml", não o "COMBO 2 G 1000ml".
+        na_frente = [item for item, name, _ in pairs if _terms(name)[:1] == [cleaned]]
+        by_term = na_frente or by_term
     if by_term:
         return by_term
 

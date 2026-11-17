@@ -598,6 +598,18 @@ def confirmar_de_novo() -> str:
     return "Só pra eu ter certeza antes de fechar: pode confirmar o pedido? 😊"
 
 
+def nao_fechei_ainda() -> str:
+    """O cliente disse "não", "espera" ou fez uma pergunta diante do resumo final.
+
+    Diz com todas as letras que nada foi fechado: quem respondeu "não tá
+    certo" precisa saber que não foi cobrado antes de explicar o que mudar.
+    """
+    return (
+        "Tudo bem, não fechei nada ainda. 🙂\n"
+        "Me diz o que você quer mudar — ou responde *sim* que eu fecho o pedido."
+    )
+
+
 def perguntar_confirmacao_curta() -> str:
     """Relembra a confirmação sem reimprimir dez linhas de resumo."""
     return "Me confirma que está certo que eu já fecho o pedido. 😊"
