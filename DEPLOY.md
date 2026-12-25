@@ -278,8 +278,8 @@ docker stats                                 # CPU e memória
 ```
 
 **Atualizar o código.** O Easypanel deste projeto não redeploya sozinho a partir
-do GitHub, então é na mão — o passo a passo completo (quando usar `--build`, como
-conferir) está no [CLAUDE.md](CLAUDE.md):
+do GitHub, então é na mão. O `--build` só é necessário quando mudou o código, o
+`Dockerfile` ou o `requirements.lock.txt`:
 
 ```bash
 cd /etc/easypanel/projects/mi-piace/mi-piace/code

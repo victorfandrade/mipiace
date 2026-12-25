@@ -37,8 +37,8 @@ def _only_digits(value: str) -> str:
 def _normalize_br(digits: str) -> str:
     """Põe o mesmo celular brasileiro sempre na mesma forma.
 
-    O WhatsApp entrega o número ora com o nono dígito (5569993061196), ora sem
-    (556993061196), e o lojista digita com "+", espaço e traço. A diferença
+    O WhatsApp entrega o número ora com o nono dígito (5521999990001), ora sem
+    (552199990001), e o lojista digita com "+", espaço e traço. A diferença
     fica no MEIO do número, então comparar por sufixo não resolve: o que
     identifica a linha é DDI + DDD + os 8 últimos dígitos. Fora do formato
     brasileiro (12 ou 13 dígitos começando em 55) devolvemos como está, e a

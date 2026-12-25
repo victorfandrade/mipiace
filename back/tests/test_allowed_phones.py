@@ -7,7 +7,7 @@ import pytest
 from app.agente.canais import phone_allowed
 from app.configuracao import get_settings
 
-DONO = "5569993061196"
+DONO = "5521999990001"
 
 
 @pytest.fixture
@@ -29,24 +29,24 @@ def test_numero_da_lista_passa(travado):
 
 
 def test_qualquer_outro_numero_e_barrado(travado):
-    for outro in ("5511999998888", "5569993061197", "554199990000"):
+    for outro in ("5511999998888", "5521999990002", "554199990000"):
         assert phone_allowed(outro, travado) is False
 
 
 def test_aceita_o_mesmo_numero_escrito_de_outro_jeito(travado):
     """O WhatsApp entrega o celular brasileiro com e sem o nono dígito."""
-    assert phone_allowed("+55 69 99306-1196", travado) is True
-    assert phone_allowed("556993061196", travado) is True  # sem o nono dígito
+    assert phone_allowed("+55 21 99999-0001", travado) is True
+    assert phone_allowed("552199990001", travado) is True  # sem o nono dígito
 
 
 def test_mesmo_final_em_outro_ddd_nao_passa(travado):
     """O que identifica a linha é DDI + DDD + os 8 finais, não só os 8 finais."""
-    assert phone_allowed("5511993061196", travado) is False
+    assert phone_allowed("5511999990001", travado) is False
 
 
 def test_numero_curto_demais_nao_passa_por_sufixo(travado):
-    """Sem piso de dígitos, "1196" casaria com o dono por coincidência."""
-    assert phone_allowed("1196", travado) is False
+    """Sem piso de dígitos, "0001" casaria com o dono por coincidência."""
+    assert phone_allowed("0001", travado) is False
     assert phone_allowed("", travado) is False
 
 

@@ -1,94 +1,113 @@
-# Atendimento e pedidos pelo WhatsApp
+# Mi Piace — pedidos pelo WhatsApp com agente de IA
 
-Sistema de atendimento para casas de gelato, açaí, doces e afins. O cliente
-conversa com um agente de IA **pelo WhatsApp**, monta o pedido e paga por Pix;
-o lojista acompanha tudo por um painel web. A Mi Piace Gelateria é o primeiro
-caso de uso — a identidade da loja é configuração, não código.
+O cliente escreve no WhatsApp como escreveria para uma pessoa: "boa noite, queria
+um pote de 500 de pistache e morango, entrega na Rua das Flores 123". O agente
+entende, monta o pedido, calcula o total e cobra por Pix. O lojista acompanha
+tudo por um painel web.
 
-- **Agente de WhatsApp** — entende linguagem natural, monta o pedido e cobra.
-- **API FastAPI + Postgres** — a única dona das regras de negócio.
-- **Painel React** — produção (Kanban), cardápio, conversas e dashboard.
+Feito para uma gelateria de verdade, com a identidade da loja em configuração, e
+não no código.
 
-Com `FAKE_MODE=true` o projeto roda inteiro na sua máquina **sem nenhuma chave
-de API**: o LLM e o Mercado Pago são substituídos por implementações falsas.
+> **In English:** a WhatsApp ordering agent for a gelato shop. An LLM turns free
+> text and voice notes into structured operations; a FastAPI backend validates
+> them against the real catalogue, prices the order and charges through Pix
+> (Mercado Pago). A React dashboard runs the kitchen queue, menu, conversations
+> and metrics. It runs locally with no API keys (`FAKE_MODE=true`).
 
-> **O que este sistema não é:** não é um PDV e não tem loja online. O pedido
-> nasce na conversa; o painel é ferramenta interna do lojista.
+**Situação:** desenvolvimento encerrado em novembro de 2026. O repositório fica
+como portfólio e não recebe manutenção.
 
-## Documentação
+![Quadro de produção: pedidos em preparo, em entrega e finalizados](docs/imagens/producao.png)
 
-| | |
+| Cardápio | Dashboard |
 |---|---|
-| 📘 **[PROJECT.md](PROJECT.md)** | Como o sistema funciona, arquivo por arquivo. **Comece por aqui.** |
-| 🚀 **[DEPLOY.md](DEPLOY.md)** | Colocar no ar, e as migrações de banco. |
+| ![Tela de produtos e sabores](docs/imagens/produtos.png) | ![Dashboard de vendas](docs/imagens/dashboard.png) |
 
----
+*Telas com dados fictícios.*
+
+## A ideia central
+
+A IA decide **o que o cliente quis dizer**. Ela não decide produto, preço, taxa
+nem cobrança: isso é código, conferido contra o catálogo.
+
+```mermaid
+flowchart LR
+    C[Cliente no WhatsApp] --> E[Evolution API]
+    E -->|webhook| A[FastAPI]
+    A --> L[LLM: mensagem vira operações]
+    L --> V[Backend valida no catálogo e calcula]
+    V --> DB[(Postgres)]
+    V --> P[Mercado Pago: Pix]
+    V -->|resposta| E
+    DB --> R[Painel React]
+```
+
+Algumas decisões que saíram disso:
+
+- **Só se cobra a partir de um resumo confirmado.** "Pode ser", "não tá certo" ou
+  uma pergunta não geram Pix.
+- **O carrinho é reconferido a cada turno.** Sabor esgotado sai, preço alterado é
+  atualizado, e a confirmação antiga perde a validade.
+- **Mensagem picada vira um turno só.** O sistema junta os balões seguidos e trava
+  por telefone, para duas mensagens não disputarem o mesmo carrinho.
+- **Se a LLM falha, o cliente não fica no vácuo.** Timeout ou resposta inválida
+  viram um pedido de esclarecimento e, na terceira vez, a oferta de um atendente.
+
+O raciocínio completo está em **[PROJECT.md](PROJECT.md)**.
+
+## Tecnologias
+
+| Parte | O que usa |
+|---|---|
+| Backend | Python, FastAPI, SQLAlchemy assíncrono, Postgres |
+| Agente | OpenAI (tool calling e transcrição de áudio), máquina de estados própria |
+| Painel | React, TypeScript, Vite, Tailwind, React Query |
+| Integrações | Evolution API (WhatsApp), Mercado Pago (Pix) |
+| Infra | Docker Compose, Easypanel numa VPS |
 
 ## Como rodar
 
-### Docker (recomendado)
+Não precisa de nenhuma chave: com `FAKE_MODE=true`, a LLM e o Mercado Pago são
+trocados por versões falsas.
 
 ```bash
-cp back/.env.example back/.env      # já vem com FAKE_MODE=true
+cp back/.env.example back/.env
 docker compose up --build
 ```
 
-| Serviço | URL |
-|---|---|
-| Painel | <http://localhost:8080> |
-| API | <http://localhost:8000> — documentação em `/docs` |
-| Postgres | `localhost:5432` |
+O painel abre em <http://localhost:8080> e a documentação da API em
+<http://localhost:8000/docs>. O banco nasce só com o cardápio, sem pedidos.
 
-O banco aplica `back/db/schema.sql` e `back/db/seed.sql` na primeira subida.
-Para recomeçar do zero: `docker compose down -v`.
-
-Pedidos, clientes e conversas nascem vazios — só o cardápio é semeado. Kanban e
-Dashboard ficam zerados até o agente atender o primeiro cliente de verdade: não
-existe dado fabricado em lugar nenhum.
-
-### Sem Docker
+Com tudo de pé, dá para conversar com o agente pelo terminal, sem WhatsApp:
 
 ```bash
-cd back && pip install -r requirements.txt
-python -m app.banco --seed
-uvicorn app.main:app --reload
-
-cd ../front && npm install && npm run dev
+docker compose exec backend python -m app.main
 ```
 
-### Conversar com o agente sem WhatsApp
-
-```bash
-cd back && python -m app.main
-```
-
----
-
-## Verificar
+## Testes
 
 ```bash
 cd back  && ruff check . && pytest
-cd front && npm run typecheck && npm run lint && npm test && npm run build
+cd front && npm ci && npm run typecheck && npm run lint && npm test
 ```
 
-Para exercitar o agente contra o modelo **de verdade** (gasta token, precisa de
-`OPENAI_API_KEY`):
+São 595 testes no backend e 44 no painel. Há também 94 casos de avaliação do
+agente contra o modelo real (`FAKE_MODE=false pytest -m eval`), que gastam token
+e ficam fora da suíte normal. A última versão desses casos não chegou a ser
+rodada contra o modelo.
 
-```bash
-cd back && FAKE_MODE=false pytest -m eval
-```
+## Limitações conhecidas
 
-É o único teste que cobre o prompt. O porquê está em
-[PROJECT.md §11](PROJECT.md#11-como-testar).
+- Não há conciliação de Pix: se o webhook do Mercado Pago se perder, o pedido pago
+  não é confirmado sozinho.
+- A mensagem sai antes do commit no banco, e uma falha de envio não é reenviada.
+- Imagens (como o comprovante) e figurinhas são ignoradas sem aviso ao cliente.
+- O WhatsApp usa um gateway não oficial, com risco de bloqueio do número.
 
----
+## Mais
 
-## Configuração
+- **[PROJECT.md](PROJECT.md)**: arquitetura, arquivo por arquivo
+- **[DEPLOY.md](DEPLOY.md)**: como foi colocado no ar
 
-Toda variável lida pelo sistema está em **`back/.env.example`**, na mesma ordem
-de `app/configuracao.py` — e há um teste que quebra se as duas listas
-divergirem. O painel tem as suas em `front/.env.example`.
-
-Para atender uma segunda empresa, veja
-[PROJECT.md §13](PROJECT.md#13-como-atender-uma-segunda-empresa): é um bloco de
-`.env` e o cardápio cadastrado pela tela, sem tocar em código.
+Desenvolvido por [Victor Andrade](https://github.com/vfandrad), com o Claude Code
+como apoio; os commits registram a coautoria.
